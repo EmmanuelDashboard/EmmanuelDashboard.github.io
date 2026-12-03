@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="css/app.css?v=2026-11-23d">
+  <link rel="stylesheet" href="css/app.css?v=2026-12-03a">
 </head>
 <body>
   <header class="topbar">
@@ -101,7 +101,7 @@
       <section class="card" id="card-start" hidden>
         <div class="card-head"><h2>Where to start</h2></div>
         <label class="field">
-          <span>Start diagonal (default: first line of the family with the smaller canopy)</span>
+          <span>Start diagonal (default: the family an earlier thinning began, else the smaller canopy)</span>
           <select id="start-select"></select>
         </label>
         <p class="start-facts" id="start-facts"></p>
@@ -270,14 +270,42 @@
           <span>Planting design (between trees in the row × between rows)</span>
           <select id="an-design">
             <option value="20,40">20 × 40 ft</option>
+            <option value="17.5,35">17.5 × 35 ft</option>
+            <option value="25,50">25 × 50 ft</option>
             <option value="30,30">30 × 30 ft</option>
             <option value="35,35">35 × 35 ft</option>
             <option value="40,40">40 × 40 ft</option>
             <option value="30,60">30 × 60 ft</option>
             <option value="60,60">60 × 60 ft</option>
+            <option value="custom">Other spacing…</option>
             <option value="auto">Not sure: measure it from the trees</option>
           </select>
         </label>
+        <div class="field" id="an-custom-row" hidden>
+          <span>Spacing (ft): between trees in the row × between rows</span>
+          <div class="row dsm-pick">
+            <input type="number" id="an-inrow" min="5" max="100" step="0.5" value="20" aria-label="Between trees in the row (ft)">
+            <span>×</span>
+            <input type="number" id="an-between" min="5" max="150" step="0.5" value="40" aria-label="Between rows (ft)">
+          </div>
+        </div>
+        <div class="field">
+          <span>Rows to analyse</span>
+          <div class="row dsm-pick">
+            <select id="an-rows-side" aria-label="Rows to analyse">
+              <option value="">All rows</option>
+              <option value="east">Only rows from the east side</option>
+              <option value="west">Only rows from the west side</option>
+              <option value="north">Only rows from the north side</option>
+              <option value="south">Only rows from the south side</option>
+            </select>
+            <input type="number" id="an-rows-count" min="1" max="500" step="1" value="25" aria-label="Number of rows" hidden>
+          </div>
+        </div>
+        <label class="field check-row" id="an-area-row" hidden>
+          <span><input type="checkbox" id="an-area" checked> Analyse as <span id="an-area-name"></span></span>
+        </label>
+        <p class="muted small" id="an-preset" hidden></p>
         <label class="field">
           <span>Detail</span>
           <select id="an-detail">
@@ -289,7 +317,7 @@
         <label class="field">
           <span>Diagonals</span>
           <select id="an-diagonals">
-            <option value="auto" selected>Automatic (oblique 45° where the rows run east–west)</option>
+            <option value="auto" selected>Automatic (as an earlier thinning, else true diagonal)</option>
             <option value="true">True diagonal: next tree in the next row (about 63° to the rows; offset pattern left)</option>
             <option value="oblique">Oblique 45°: two trees along in the next row (same trees removed in every row)</option>
           </select>
@@ -309,7 +337,7 @@
       <ol>
         <li><strong>Open an image.</strong> Drag a drone image of a pecan orchard onto the map (orthomosaic GeoTIFF, JPG or PNG), or click <em>Open image or results</em>. Drop its <strong>elevation (DSM) file</strong> together with it (or add it in the window that opens): tree heights take out grass and weeds and find every treetop. The canopy, crowns, planting grid and EVEN / ODD diagonals are found in your browser; nothing is uploaded. A JPG or PNG has no coordinates, so you enter the ground size of one pixel (no DSM then).</li>
         <li><strong>Same results on Kaggle:</strong> the pecan canopy notebook runs this dashboard's engine, so the same image and DSM give exactly the same crowns and canopy there; drop its <code>Pecan_Canopy_Results_….zip</code> here to open them.</li>
-        <li><strong>Check.</strong> Each crown is tinted in the colour of its diagonal (blue EVEN, red ODD). Along every row the crowns alternate blue, red, blue, also across a missing tree. <em>Quality checks</em> confirms it (0 neighbours with the same colour) and <em>Show</em> takes you to any that are left. The number at the end of each line is the total canopy of that diagonal.</li>
+        <li><strong>Check.</strong> Each crown is tinted in the colour of its diagonal (blue EVEN, red ODD). The colour comes from the tree's <strong>planting position</strong> (its row and its place in the row), so a diagonal runs on straight through a place where a tree is missing or was not found: it never shifts. Trees on neighbouring places of a row, and trees straight across a row, always have opposite colours; the two trees either side of one missing tree have the same colour. <em>Quality checks</em> confirms it and <em>Show</em> takes you to any pair that is left. The number at the end of each line is the total canopy of that diagonal.</li>
         <li><strong>Decide.</strong> <em>Thinning plan</em>: choose EVEN or ODD to see the trees and canopy removed and left, the canopy cover before and after, and the tree heights. <em>Download trees to remove</em> gives the crew a list with the GPS position of every tree to cut.</li>
         <li><strong>Correct.</strong> Click a crown, then:
           <ul>
@@ -319,7 +347,7 @@
             <li><em>Add missed crown</em>: click around the crown on the map, double-click to finish.</li>
           </ul>
           <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes, <kbd>Esc</kbd> cancels. Corrections are kept in this browser until you reset them.</li>
-        <li><strong>Where to start.</strong> Thinning removes the family (EVEN or ODD) with the smaller total canopy and starts on its first line: D01 when ODD is smaller, D02 when EVEN is smaller. You can choose another line; the thinning plan follows it. <em>Start only</em> shows just that line.</li>
+        <li><strong>Where to start.</strong> Where an earlier thinning already took out one family (most of the empty planting places lie on its diagonals), the plan goes on with that family. Otherwise thinning removes the family (EVEN or ODD) with the smaller total canopy. It starts on the first line of that family: D01 for ODD, D02 for EVEN. You can choose another line; the thinning plan follows it. <em>Start only</em> shows just that line.</li>
         <li><strong>Export</strong> the corrected crowns and the canopy per diagonal (EVEN and ODD totals at the end).</li>
       </ol>
       <div class="modal-actions"><button class="btn primary" value="close">Got it</button></div>
@@ -334,9 +362,9 @@
       <h3>What you get</h3>
       <ul>
         <li><strong>Pecan canopy only:</strong> no grass, weeds, soil or shadow.</li>
-        <li><strong>One crown per tree</strong>, tinted blue (EVEN) or red (ODD), <strong>young replanted trees included</strong>. Along every row the colours alternate, also across a missing tree.</li>
+        <li><strong>One crown per tree</strong>, tinted blue (EVEN) or red (ODD), <strong>young replanted trees included</strong>. The colour comes from the tree's planting position, so every diagonal runs straight on through missing trees.</li>
         <li><strong>Canopy of every diagonal</strong>, and the EVEN, ODD and total canopy, in square feet (ft²).</li>
-        <li><strong>Where to start:</strong> the first line of the family with the smaller canopy.</li>
+        <li><strong>Where to start:</strong> the family an earlier thinning already began, else the first line of the family with the smaller canopy.</li>
         <li><strong>A thinning plan</strong> and the list of trees to remove with their GPS positions, for the field crew.</li>
       </ul>
 
@@ -344,7 +372,7 @@
       <ul>
         <li>The canopy is found from the colour and texture of the image.</li>
         <li>With the <strong>elevation (DSM) file</strong>, tree height = DSM − ground: only canopy at least 3 ft (1 m) tall counts, and clear cast shadow is trimmed from the crown edges.</li>
-        <li>The planting grid (20 × 40 ft design) is measured from the treetops, and the diagonals follow it.</li>
+        <li>The planting grid is fitted over the whole field at once (near the planting design you choose, e.g. 20 × 40, 17.5 × 35 or 25 × 50 ft), on the crown centres, so it cannot drift along a long row; every tree gets its row and place, and the diagonals follow the grid. A place covered only by the branches of the neighbours (a sliver at the edge of a gap, or on the family an earlier thinning took out, canopy without a top of its own) is not counted as a tree, so a big tree is never cut into a red and a blue half.</li>
         <li><strong>Young trees</strong> are too small and too low for those rules, so a small, round, sunlit crown as green as the pecan leaves that stands on an <em>empty planting position</em> of a row is counted as a young tree (flag YOUNG_TREE). Every empty position of the 40 × 20 ft planting grid is also searched for a sapling: a spot of leaves on the tree strip, clearly greener than the ground around it. These saplings count only when the measured grid matches the design and the same search finds far fewer lone green spots halfway between planting positions, where nothing was planted. So grass, weeds and shadow are not counted. A line of young trees halfway between the positions (a row planted half a spacing off) is counted too, and so is a fainter young crown that casts its own shadow. Last, every position still empty is looked at in the full-resolution drone image: a young crown of at least 3 ft² with its own tree shadow is counted (weeds and grass lie flat and cast none).</li>
         <li>A crown you add is measured without the parts other crowns already cover.</li>
       </ul>
@@ -366,7 +394,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/polygon-clipping@0.15.7/dist/polygon-clipping.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/geotiff@2.1.3/dist-browser/geotiff.js"></script>
-  <script src="js/analyze.js?v=2026-11-23d"></script>
-  <script src="js/app.js?v=2026-11-23d"></script>
+  <script src="js/analyze.js?v=2026-12-03a"></script>
+  <script src="js/app.js?v=2026-12-03a"></script>
 </body>
 </html>

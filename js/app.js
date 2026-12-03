@@ -546,9 +546,61 @@
     return surface;
   }
 
+  // Fields whose layout the grower gave (planting design, and the part of the
+  // field to be thinned), recognised from the image's file name. Only a
+  // starting point: every value can be changed in the window.
+  // The whole field is always analysed (every tree segmented, every diagonal
+  // from field edge to field edge); "Rows to analyse" can still limit it.
+  const FIELD_PRESETS = [
+    { test: /barber/i, name: "Barber", design: [20, 40] },
+    { test: /bennett/i, name: "Bennett", design: [20, 40] },
+    { test: /folkert.*north|north.*folkert/i, name: "General Folkert North", design: [25, 50] },
+    // Two plantings: the older block (north of the cross alley, west of the
+    // two long young rows on the east side; 25 x 50 ft) and the younger
+    // block around it (its own spacing, measured). Each gets its own planting
+    // grid and diagonals. (outline in UTM 17N metres)
+    { test: /folkert.*south|south.*folkert/i, name: "General Folkert South", design: [25, 50],
+      blocks: { epsg: 32617, ring: [[288222, 3440885.3], [288414.4, 3440885.3], [288414.4, 3441010], [288222, 3441010]],
+        inside: { name: "older block (north)", design: [25, 50] }, outside: { name: "younger block (south and the long east rows)", design: null } } },
+    { test: /harpe/i, name: "Harpe", design: [17.5, 35] },
+    { test: /peters/i, name: "Peters", design: [20, 40] },
+    { test: /register/i, name: "Register", design: [20, 40] },
+  ];
+
   function askAnalysis(info, dsmGiven) {
     return new Promise((resolve) => {
       const modal = $("analyse-modal");
+      const showCustom = () => { $("an-custom-row").hidden = $("an-design").value !== "custom"; };
+      const showRows = () => { $("an-rows-count").hidden = !$("an-rows-side").value; };
+      $("an-design").onchange = showCustom;
+      $("an-rows-side").onchange = showRows;
+      const preset = FIELD_PRESETS.find((p) => p.test.test(info.file.name));
+      if (preset) {
+        const key = preset.design.join(",");
+        if ([...$("an-design").options].some((o) => o.value === key)) $("an-design").value = key;
+        else { $("an-design").value = "custom"; $("an-inrow").value = preset.design[0]; $("an-between").value = preset.design[1]; }
+        $("an-rows-side").value = preset.rows ? preset.rows[0] : "";
+        if (preset.rows) $("an-rows-count").value = preset.rows[1];
+        $("an-preset").textContent = `${preset.name}: planting design ${preset.design[0]} × ${preset.design[1]} ft${preset.blocks ? ` for the ${preset.blocks.inside.name}; the ${preset.blocks.outside.name} gets its own planting grid` : ""}, whole field (from the grower's notes). Change them here if needed.`;
+      } else {
+        $("an-rows-side").value = "";
+      }
+      // two planting blocks, in this image's metres (same coordinate system only)
+      let blocks = null;
+      if (preset && preset.blocks && info.geo && String(info.geo.crs).startsWith(`EPSG:${preset.blocks.epsg}`) && info.geo.origin) {
+        const [ox, oy] = info.geo.origin;
+        const ring = preset.blocks.ring.map(([x, y]) => [x - ox, y - oy]);
+        blocks = [
+          { name: preset.blocks.inside.name, designFt: preset.blocks.inside.design, area: { name: preset.blocks.inside.name, ring } },
+          { name: preset.blocks.outside.name, designFt: preset.blocks.outside.design, area: { name: preset.blocks.outside.name, ring, exclude: true } },
+        ];
+      }
+      $("an-area-row").hidden = !blocks;
+      $("an-area").checked = !!blocks;
+      $("an-area-name").textContent = blocks ? `two planting blocks, each with its own grid: the ${blocks[0].name} and the ${blocks[1].name}` : "";
+      $("an-preset").hidden = !preset;
+      showCustom();
+      showRows();
       let dsmFile = info.geo ? dsmGiven || null : null;
       const showDsm = () => {
         $("an-dsm-name").textContent = dsmFile ? dsmFile.name : "None: image only";
@@ -581,8 +633,14 @@
         modal.removeEventListener("close", done);
         if (modal.returnValue !== "go") { resolve(null); return; }
         const design = $("an-design").value;
+        const custom = [Number($("an-inrow").value), Number($("an-between").value)];
+        const side = $("an-rows-side").value, rowCount = Math.round(Number($("an-rows-count").value));
         resolve({
-          designFt: design === "auto" ? null : design.split(",").map(Number),
+          designFt: design === "auto" ? null
+            : design === "custom" ? (custom.every((v) => v > 0) ? custom : [20, 40])
+            : design.split(",").map(Number),
+          rows: side && rowCount > 0 ? { side, count: rowCount } : null,
+          blocks: blocks && $("an-area").checked ? blocks : null,
           budget: Number($("an-detail").value) * 1e6,
           diagonalStyle: $("an-diagonals") ? $("an-diagonals").value : "auto",
           pixel: info.geo ? null : Number($("an-pixel").value) / 100,
@@ -777,7 +835,26 @@
     }
     let result;
     try {
-      result = await PecanAnalysis.analyze({ rgba, width: W, height: H, pixel, surface }, { designFt: choice.designFt, directionHintDeg: 114, chip, diagonalStyle: choice.diagonalStyle }, (text) => setLoading(text));
+      const baseOpts = { designFt: choice.designFt, directionHintDeg: 114, chip, diagonalStyle: choice.diagonalStyle, rows: choice.rows };
+      if (choice.blocks) {
+        // each planting block with its own grid, then one map
+        const parts = [], names = [], failed = [];
+        for (const [k, blk] of choice.blocks.entries()) {
+          const label = `${blk.name[0].toUpperCase()}${blk.name.slice(1)} (${k + 1} of ${choice.blocks.length})`;
+          try {
+            parts.push(await PecanAnalysis.analyze({ rgba, width: W, height: H, pixel, surface }, { ...baseOpts, designFt: blk.designFt, area: blk.area, rows: null }, (text) => setLoading(`${label}: ${text}`)));
+            names.push(blk.name);
+          } catch (err) {
+            console.warn(err);
+            failed.push(`${blk.name}: ${err.message || err}`);
+          }
+        }
+        if (!parts.length) throw new Error(failed.join("; "));
+        result = mergeBlocks(parts, names);
+        if (failed.length) result.settings.blocks_not_analysed = failed;
+      } else {
+        result = await PecanAnalysis.analyze({ rgba, width: W, height: H, pixel, surface }, baseOpts, (text) => setLoading(text));
+      }
     } catch (err) {
       URL.revokeObjectURL(url);
       setLoading(null);
@@ -873,7 +950,7 @@
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
     Object.assign(state, {
-      loaded: false, crowns: new Map(), diagonals: new Map(), selected: null, selectedDiagonal: null,
+      loaded: false, crowns: new Map(), diagonals: new Map(), guides: [], selected: null, selectedDiagonal: null,
       mode: "select", mergeFrom: null, history: [], future: [], addedCount: 0, startOnly: false, previewUrl: null,
     });
     $("toggle-start-only").checked = false;
@@ -970,6 +1047,38 @@
     finishDataset(preview, "This results ZIP has no drone image (older notebook version).");
   }
 
+  // Planting blocks analysed one by one, as one result: crown IDs and
+  // diagonal numbers of the later blocks follow on (shifted by an even
+  // number, so every diagonal keeps its family); each crown keeps its block.
+  function mergeBlocks(parts, names) {
+    const out = { ...parts[0], crowns: [], diagonals: [] };
+    let idShift = 0, numShift = 0, fieldArea = 0, canopy = 0, slips = 0, checked = 0;
+    const blocks = [];
+    parts.forEach((r, k) => {
+      let maxId = 0, maxNum = 0;
+      for (const c of r.crowns) {
+        const id = Number(c.id.slice(1));
+        maxId = Math.max(maxId, id);
+        maxNum = Math.max(maxNum, c.diagonal || 0);
+        out.crowns.push({ ...c, id: "C" + String(id + idShift).padStart(5, "0"), diagonal: c.diagonal ? c.diagonal + numShift : c.diagonal, block: k + 1 });
+      }
+      for (const d of r.diagonals) {
+        maxNum = Math.max(maxNum, d.number);
+        out.diagonals.push({ ...d, number: d.number + numShift });
+      }
+      const s = r.settings || {};
+      blocks.push({ name: names[k], crowns: r.crowns.length, in_row_spacing_m: s.in_row_spacing_m, row_spacing_m: s.row_spacing_m, design_ft: s.design_ft, first: numShift + 1, last: numShift + maxNum });
+      fieldArea += r.field_area_m2 || 0; canopy += r.canopy_area_m2 || 0;
+      slips += s.grid_position_slips || 0; checked += s.grid_pairs_checked || 0;
+      idShift += maxId;
+      numShift += maxNum + (maxNum % 2);
+    });
+    out.settings = { ...parts[0].settings, blocks, area_analysed: null, grid_position_slips: slips, grid_pairs_checked: checked };
+    out.field_area_m2 = fieldArea;
+    out.canopy_area_m2 = canopy;
+    return out;
+  }
+
   // Results of the analysis done here in the browser (local metres).
   function buildFromAnalysis(result, meta) {
     resetState();
@@ -992,6 +1101,9 @@
 
     for (const d of result.diagonals) {
       const pieces = d.pieces.map((p) => simplify(p, LINE_SIMPLIFY_M)).filter((p) => p.length > 1);
+      // (a diagonal with no tree in the rows analysed: only drawn, so the
+      // lines cover the whole field)
+      if (d.guide) { if (pieces.length) state.guides.push({ number: d.number, family: family(d.number), pieces }); continue; }
       state.diagonals.set(d.number, {
         number: d.number, family: family(d.number), pieces,
         length: pieces.reduce((s, p) => s + pathLength(p), 0), props: {},
@@ -1004,7 +1116,7 @@
       state.crowns.set(c.id, {
         id: c.id,
         props: {
-          crown_id: c.id, area_m2: c.area, diagonal: c.diagonal, grid_row: c.grid_row, grid_tree: c.grid_tree,
+          crown_id: c.id, area_m2: c.area, diagonal: c.diagonal, grid_row: c.grid_row, grid_tree: c.grid_tree, planting_block: c.block || 1,
           top_x: c.top[0] + state.origin[0], top_y: c.top[1] + state.origin[1], review_flags: c.flags,
           height_median_m: c.height_median_m, height_p90_m: c.height_p90_m,
           height_top_m: c.height_top_m, height_mean_m: c.height_mean_m,
@@ -1191,6 +1303,16 @@
   function drawDiagonals() {
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
     layers.labels.clearLayers();
+    for (const g of state.guides || []) {
+      g.lineLayers = []; g.haloLayers = [];
+      for (const piece of g.pieces) {
+        const ll = piece.map(toLL);
+        const halo = L.polyline(ll, { renderer: renderers.lines, pane: "main", color: "#ffffff", weight: 2.6, opacity: 0.85, interactive: false });
+        halo.addTo(layers.lines[g.family]); g.haloLayers.push(halo);
+        const line = L.polyline(ll, { renderer: renderers.lines, pane: "main", color: LINE_COLORS[g.family], weight: 1.3, opacity: 1, interactive: false });
+        line.addTo(layers.lines[g.family]); g.lineLayers.push(line);
+      }
+    }
     for (const d of state.diagonals.values()) {
       if (!d.pieces.length) continue;
       const colour = LINE_COLORS[d.family];
@@ -1265,6 +1387,10 @@
       for (const l of d.lineLayers || []) l.setStyle({ weight });
       for (const l of d.haloLayers || []) l.setStyle({ weight: halo });
       if (d.arrowLayer && d.end) d.arrowLayer.setLatLngs(arrowHead(d.end, arrowPx / pxPerM, (0.45 * arrowPx) / pxPerM));
+    }
+    for (const g of state.guides || []) {
+      for (const l of g.lineLayers || []) l.setStyle({ weight });
+      for (const l of g.haloLayers || []) l.setStyle({ weight: halo });
     }
     if (state.startArrow) {
       const d = state.diagonals.get(state.start);
@@ -1453,7 +1579,9 @@
     $("plan-facts").innerHTML = facts.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join("");
     const startHere = state.start !== null && family(state.start) === fam ? state.start : firstOf(fam);
     const colour = (f) => (f === "EVEN" ? "blue" : "red");
-    const smaller = rem.area <= keep.area ? "the smaller canopy" : "the larger canopy";
+    const etPlan = ds.established_thinning;
+    const smaller = etPlan && etPlan.family === fam ? "it goes on with the earlier thinning"
+      : rem.area <= keep.area ? "the smaller canopy" : "the larger canopy";
     $("plan-note").textContent = `Every ${colour(fam)} (${fam}) tree is removed (${smaller}), every ${colour(other)} (${other}) tree stays. Start on ${startHere !== undefined ? dname(startHere) : "the START line"} and follow the arrows. Compare: removing ${other} instead takes ${fmtArea(keep.area)} (${fmtInt(keep.count)} trees).`;
   }
 
@@ -1469,16 +1597,37 @@
       if (!rows.has(key)) rows.set(key, []);
       rows.get(key).push([k, c]);
     }
-    let pairs = 0;
-    const bad = [];
+    // Trees on NEIGHBOURING planting positions of a row must differ (the
+    // colours come from the planting positions: across a missing tree the
+    // two trees either side of the gap have the same colour by design).
+    const byPlace = (state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.colour_rule) === "planting_position";
+    let pairs = 0, acrossPairs = 0;
+    const bad = [], acrossBad = [];
     for (const list of rows.values()) {
       list.sort((x, y) => x[0] - y[0]);
       for (let i = 1; i < list.length; i++) {
+        if (byPlace && list[i][0] - list[i - 1][0] !== 1) continue;
         pairs++;
         if (family(list[i][1].diagonal) === family(list[i - 1][1].diagonal)) bad.push([list[i - 1][1], list[i][1]]);
       }
     }
-    return { pairs, bad };
+    // Straight across a row (same place in the next row): opposite colours
+    // with the true diagonal.
+    const style = state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.diagonal_style;
+    if (byPlace && style === "true") {
+      const at = new Map();
+      for (const [key, list] of rows) for (const [k, c] of list) at.set(key + ":" + k, c);
+      for (const [key, list] of rows) {
+        const [b, r] = key.split(":");
+        for (const [k, c] of list) {
+          const o = at.get(b + ":" + (Number(r) + 1) + ":" + k);
+          if (!o) continue;
+          acrossPairs++;
+          if (family(o.diagonal) === family(c.diagonal)) acrossBad.push([c, o]);
+        }
+      }
+    }
+    return { pairs, bad: bad.concat(acrossBad), rowBad: bad.length, acrossPairs, acrossBad: acrossBad.length };
   }
 
   function fillChecks() {
@@ -1489,11 +1638,29 @@
     state.conflicts = rc.bad;
     const offGrid = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /OFF_GRID/.test((c.props && c.props.review_flags) || "")).length;
     const items = [];
+    const byPlace = ds.colour_rule === "planting_position";
     items.push(rc.pairs
       ? [rc.bad.length === 0, rc.bad.length === 0
-        ? `Blue / red alternate along every row: 0 of ${fmtInt(rc.pairs)} neighbours share a colour.`
-        : `${rc.bad.length} of ${fmtInt(rc.pairs)} row neighbours share a colour.`, rc.bad.length ? "Show" : ""]
+        ? (byPlace
+          ? `Colours follow the planting positions: trees on neighbouring places in a row differ (0 of ${fmtInt(rc.pairs)})${rc.acrossPairs ? `, and so do trees straight across a row (0 of ${fmtInt(rc.acrossPairs)})` : ""}. A diagonal runs on through a missing tree.`
+          : `Blue / red alternate along every row: 0 of ${fmtInt(rc.pairs)} neighbours share a colour.`)
+        : `${rc.bad.length} neighbouring pair${rc.bad.length === 1 ? "" : "s"} share a colour (${rc.rowBad || 0} along rows of ${fmtInt(rc.pairs)}, ${rc.acrossBad || 0} across rows).`, rc.bad.length ? "Show" : ""]
       : [null, "No row positions in these results (older notebook version).", ""]);
+    if (Number.isFinite(ds.grid_position_slips) && ds.grid_pairs_checked) {
+      const ok = ds.grid_position_slips <= 0.06 * ds.grid_pairs_checked;
+      items.push([ok ? true : null, `Planting grid: ${fmtInt(ds.grid_pairs_checked - ds.grid_position_slips)} of ${fmtInt(ds.grid_pairs_checked)} crowns are centred on their own planting place${ds.grid_position_slips ? ` (${fmtInt(ds.grid_position_slips)} large or merged crowns lean onto the next place)` : ""}.`, ""]);
+    }
+    const et = ds.established_thinning;
+    if (et && et.family) items.push([true, `Earlier thinning found${et.rows ? ` in ${et.rows} neighbouring rows` : ""}: ${Math.round(100 * et.share)} % of the empty planting places${et.rows ? " there" : ""} are on the ${et.family} diagonals, so this plan goes on with it (removes ${et.family}).`, ""]);
+    if (ds.area_analysed) items.push([null, `Only ${ds.area_analysed.name || "the chosen area"} was analysed (${Math.round(100 * ds.area_analysed.field_share)} % of the image).`, ""]);
+    if (Array.isArray(ds.blocks) && ds.blocks.length > 1) {
+      const fmtB = (b) => `${b.name}: ${b.design_ft ? `${b.design_ft[0]} × ${b.design_ft[1]} ft design, ` : ""}grid ${fmt1(b.in_row_spacing_m * FT_PER_M)} × ${fmt1(b.row_spacing_m * FT_PER_M)} ft, ${fmtInt(b.crowns)} crowns, ${dname(b.first)}–${dname(b.last)}`;
+      items.push([true, `Two planting blocks, each with its own planting grid and diagonals: ${ds.blocks.map(fmtB).join("; ")}.`, ""]);
+    }
+    if (Array.isArray(ds.blocks_not_analysed) && ds.blocks_not_analysed.length) items.push([false, `Not analysed: ${ds.blocks_not_analysed.join("; ")}.`, ""]);
+    const ra = ds.rows_analysed;
+    if (ra && ra.applied) items.push([null, `Only the ${ra.count} rows on the ${ra.side} side were analysed (of ${ra.rows_found}).`, ""]);
+    else if (ra && ra.reason) items.push([false, `Rows to analyse were not applied: ${ra.reason}.`, ""]);
     items.push([!!el.used, el.used
       ? `Elevation (DSM) used${el.file ? ` (${el.file})` : el.path ? ` (${String(el.path).split(/[\\/]/).pop()})` : ""}: grass and weeds lower than 3 ft are not counted (young trees on their planting position are); treetops from tree height.`
       : `No elevation (DSM)${el.reason ? `: ${el.reason}` : ""}. Add the DSM of the same flight for the most accurate canopy.`, ""]);
@@ -1556,7 +1723,8 @@
       facts.push(["Analysis", elevationUsed ? "in this browser (image + DSM)" : "in this browser (image only)"]);
       facts.push(["Pixel size", `${fmt1(s.pixel_m * 100)} cm`]);
     }
-    if (ds.in_row_spacing_m) facts.push(["Tree spacing", `${fmt1(ds.in_row_spacing_m * FT_PER_M)} × ${fmtFt1(ds.row_spacing_m)} (design 20 × 40 ft)`]);
+    const dft = Array.isArray(ds.design_ft) ? ds.design_ft : [20, 40];
+    if (ds.in_row_spacing_m) facts.push(["Tree spacing", `${fmt1(ds.in_row_spacing_m * FT_PER_M)} × ${fmtFt1(ds.row_spacing_m)} (design ${dft[0]} × ${dft[1]} ft)`]);
     if (Number.isFinite(ds.row_bearing_deg)) facts.push(["Row bearing", `${Math.round(ds.row_bearing_deg)}°`]);
     if (ds.diagonal_spacing_m) facts.push(["Diagonals", `${state.diagonals.size}, ${fmtFt1(ds.diagonal_spacing_m)} apart`]);
     else facts.push(["Diagonals", String(state.diagonals.size)]);
@@ -1575,7 +1743,9 @@
 
   function fillStartSelect(candidates) {
     const sel = $("start-select");
-    sel.innerHTML = candidates.map((d) => `<option value="${d}">${dname(d)} · ${family(d)}${d === state.defaultStart ? " (smaller canopy)" : ""}</option>`).join("");
+    const et = state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.established_thinning;
+    const why = et && et.family ? " (goes on with the earlier thinning)" : " (smaller canopy)";
+    sel.innerHTML = candidates.map((d) => `<option value="${d}">${dname(d)} · ${family(d)}${d === state.defaultStart ? why : ""}</option>`).join("");
     if (state.start !== null) sel.value = String(state.start);
   }
 
@@ -2041,7 +2211,10 @@
   function ruleStart(candidates) {
     const area = { EVEN: 0, ODD: 0 };
     for (const c of state.crowns.values()) if (!c.removed && !c.excluded) area[family(c.diagonal)] += c.area;
-    const fam = area.ODD <= area.EVEN ? "ODD" : "EVEN";
+    // An earlier thinning that took out one family is continued (the empty
+    // places already lie on its diagonals); else the smaller canopy goes.
+    const et = state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.established_thinning;
+    const fam = et && (et.family === "EVEN" || et.family === "ODD") ? et.family : area.ODD <= area.EVEN ? "ODD" : "EVEN";
     // A real first line: at least 2 trees, or 1 tree of normal size (the
     // corner tree of a block). A lone small crown at the field edge (a
     // stray young tree or a piece of canopy) is not where thinning starts.
@@ -2248,7 +2421,7 @@
       if (wM * hM * s * s > maxPixels) s = Math.sqrt(maxPixels / (wM * hM));
       const W = Math.round(wM * s), Hmap = Math.round(hM * s);
       const unit = Math.max(W, Hmap) / 1000;  // text and line sizes follow the image size
-      const footer = Math.round(150 * unit);
+      const footer = Math.round(168 * unit);
       const canvas = document.createElement("canvas");
       canvas.width = W; canvas.height = Hmap + footer;
       const ctx = canvas.getContext("2d");
@@ -2306,6 +2479,10 @@
         if (!shown(d)) continue;
         for (const piece of d.pieces) drawLine(piece, LINE_COLORS[d.family], lineW);
         if (d.end) drawArrow(d.end, LINE_COLORS[d.family], 3.5);
+      }
+      for (const g of state.guides || []) {
+        if (!shown(g)) continue;
+        for (const piece of g.pieces) drawLine(piece, LINE_COLORS[g.family], lineW);
       }
       // Canopy (ft²) at the end of every line.
       const pitch = (state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.diagonal_spacing_m) || 5.4;
@@ -2385,7 +2562,7 @@
       ctx.font = `500 ${Math.round(14 * unit)}px system-ui, sans-serif`;
       ctx.fillStyle = "#5e6a63";
       ctx.textAlign = "right";
-      ctx.fillText(`North up · ${new Date().toISOString().slice(0, 10)} · emmanueldashboard.github.io`, W - 30 * unit, sy + 34 * unit);
+      ctx.fillText(`North up · ${new Date().toISOString().slice(0, 10)} · emmanueldashboard.github.io`, W - 30 * unit, fy + 156 * unit);
 
       const blob = await canvasBlob(canvas);
       await download(fileBase() + "_thinning_map.jpg", blob, "image/jpeg");

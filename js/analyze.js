@@ -826,6 +826,91 @@
     return { a, b, nearest };
   }
 
+  // The planting grid over the WHOLE field: the wave along the rows and the
+  // wave across them at which the crown centres line up most clearly (the
+  // peak of the 2D Fourier transform of the crown centres, searched near the
+  // grid measured above and near the design spacing). One grid for the whole
+  // field cannot drift: a tree 60 places along a row is still counted on its
+  // own place (tree-to-tree chaining slips by a place wherever one link is
+  // wrong, and the diagonal then jumps a tree). Returns the grid vectors a
+  // (along the row) and b (to the next row), and every point's place (p, q)
+  // and how far it is from it (in grid steps).
+  function fitLattice(points, a, b, design) {
+    const n = points.length;
+    const det = a[0] * b[1] - a[1] * b[0];
+    const recip = [[b[1] / det, -b[0] / det], [-a[1] / det, a[0] / det]];
+    const coh = (k) => {
+      let c = 0, s = 0;
+      for (let i = 0; i < n; i++) { const ph = 2 * Math.PI * (k[0] * points[i][0] + k[1] * points[i][1]); c += Math.cos(ph); s += Math.sin(ph); }
+      return [Math.hypot(c, s) / n, Math.atan2(s, c) / (2 * Math.PI)];
+    };
+    const spacing = [len(a), Math.abs(det) / len(a)];
+    const fitted = [], info = [];
+    for (let wv = 0; wv < 2; wv++) {
+      const k0 = recip[wv], m0 = len(k0), ang0 = Math.atan2(k0[1], k0[0]);
+      // (wave number is 1 / spacing: the design spacing is at ratio r)
+      const r = design ? spacing[wv] / (design[wv] * 0.3048) : 1;
+      const fLo = Math.min(1, r) * 0.97, fHi = Math.max(1, r) * 1.03;
+      const at = (f, da) => { const m = m0 * f, an = ang0 + da; return [m * Math.cos(an), m * Math.sin(an)]; };
+      let best = { c: -1, f: 1, da: 0, ph: 0 };
+      const deg = Math.PI / 180;
+      for (let f = fLo; f <= fHi + 1e-9; f += 0.002) for (let da = -3 * deg; da <= 3 * deg + 1e-12; da += 0.25 * deg) {
+        const [c, ph] = coh(at(f, da));
+        if (c > best.c) best = { c, f, da, ph };
+      }
+      const c0 = best;
+      for (let f = c0.f - 0.002; f <= c0.f + 0.002 + 1e-9; f += 0.0002) for (let da = c0.da - 0.25 * deg; da <= c0.da + 0.25 * deg + 1e-12; da += 0.025 * deg) {
+        const [c, ph] = coh(at(f, da));
+        if (c > best.c) best = { c, f, da, ph };
+      }
+      fitted.push(at(best.f, best.da));
+      info.push({ coherence: best.c, start: coh(k0)[0], phase: best.ph });
+    }
+    const [ku, kv] = fitted;
+    const dk = ku[0] * kv[1] - ku[1] * kv[0];
+    const A = [kv[1] / dk, -kv[0] / dk], B = [-ku[1] / dk, ku[0] / dk];
+    // A drone image is often a little warped (most at its edges): the grid
+    // may sit up to a quarter of a step off in one part of the field. The
+    // grid's offset at any point is that of the crowns around it (circular
+    // mean, Gaussian weights over about two grid steps), so the grid follows
+    // the image gently while one odd crown cannot move it.
+    const sigma = 2 * Math.max(len(A), Math.abs(dk ? 1 / len(kv) : len(B))), cell = 2 * sigma;
+    const buckets = new Map();
+    points.forEach(([x, y], i) => {
+      const k = Math.floor(x / cell) + "," + Math.floor(y / cell);
+      if (!buckets.has(k)) buckets.set(k, []);
+      buckets.get(k).push(i);
+    });
+    const angU = points.map(([x, y]) => 2 * Math.PI * (ku[0] * x + ku[1] * y));
+    const angV = points.map(([x, y]) => 2 * Math.PI * (kv[0] * x + kv[1] * y));
+    const phaseAt = (x, y, self = -1) => {
+      const bx = Math.floor(x / cell), by = Math.floor(y / cell);
+      let cu = 0, su = 0, cv = 0, sv = 0, wsum = 0;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const j of buckets.get((bx + dx) + "," + (by + dy)) || []) {
+        if (j === self) continue;
+        const d2 = (points[j][0] - x) ** 2 + (points[j][1] - y) ** 2;
+        if (d2 > cell * cell) continue;
+        const wt = Math.exp(-d2 / (2 * sigma * sigma));
+        cu += wt * Math.cos(angU[j]); su += wt * Math.sin(angU[j]);
+        cv += wt * Math.cos(angV[j]); sv += wt * Math.sin(angV[j]);
+        wsum += wt;
+      }
+      // (too few crowns around, or no clear offset: the field's own phase)
+      if (wsum < 3 || Math.hypot(cu, su) < 0.15 * wsum) return [info[0].phase, info[1].phase];
+      const pu = Math.atan2(su, cu) / (2 * Math.PI), pv = Math.hypot(cv, sv) < 0.15 * wsum ? info[1].phase : Math.atan2(sv, cv) / (2 * Math.PI);
+      // nearest to the field's phase (no jump of a whole step)
+      const near = (p, p0) => p0 + (((p - p0) % 1) + 1.5) % 1 - 0.5;
+      return [near(pu, info[0].phase), near(pv, info[1].phase)];
+    };
+    const place = points.map(([x, y], i) => {
+      const [phU, phV] = phaseAt(x, y, i);
+      const fu = ku[0] * x + ku[1] * y - phU, fv = kv[0] * x + kv[1] * y - phV;
+      const p = Math.round(fu), q = Math.round(fv);
+      return { p, q, du: fu - p, dv: fv - q };
+    });
+    return { a: A, b: B, place, info, phaseAt: (x, y) => phaseAt(x, y) };
+  }
+
   function gridPositions(points, a, b, tolerance = 0.3) {
     const n = points.length;
     const I = inv2(a, b);
@@ -1426,6 +1511,29 @@
       for (let i = 0; i < n; i++) valid[i] = valid[i] && !(labels[i] && edge[labels[i]]) ? 1 : 0;
     }
 
+    // Only part of the image (e.g. the grower's older planting block): an
+    // outline in metres (x east, y north from the lower-left corner of the
+    // image); everything outside it is left out from the start.
+    let areaUsed = null;
+    if (opts.area && Array.isArray(opts.area.ring) && opts.area.ring.length >= 3) {
+      const ring = opts.area.ring.map(([x, y]) => [Number(x), Number(y)]);
+      // (exclude: everything EXCEPT the outline, e.g. the other planting block)
+      const keepInside = !opts.area.exclude;
+      let kept = 0, before = 0;
+      for (let y = 0; y < h; y++) {
+        const py = (h - y - 0.5) * pixel;
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (!valid[i]) continue;
+          before++;
+          if (inside(ring, (x + 0.5) * pixel, py) === keepInside) kept++;
+          else valid[i] = 0;
+        }
+      }
+      areaUsed = { name: opts.area.name || null, field_share: before ? kept / before : 0 };
+      if (!kept) throw new Error("The area to analyse does not overlap this image.");
+    }
+
     await step("Colour and texture of every pixel …");
     const F = features(rgba, valid, w, h, pixel);
 
@@ -1534,10 +1642,29 @@
     const eligible = Array.from({ length: count }, (_, t) => sizes[t + 1] * area >= 2.0);
     const gridPts = pts.filter((_, t) => eligible[t]);
     const gridIdx = pts.map((_, t) => t).filter((t) => eligible[t]);
-    const { a, b } = measureGrid(gridPts, design, { checkRows: opts.checkRows, debug: opts.debugGrid });
-    const gp = gridPositions(gridPts, a, b);
+    let { a, b } = measureGrid(gridPts, design, { checkRows: opts.checkRows, debug: opts.debugGrid });
     const pos = Array.from({ length: count }, () => null);
-    gridIdx.forEach((t, k) => { if (gp.placed[k]) pos[t] = gp.pos[k]; });
+    let latticeInfo = null, fitMs = [], phaseAt = null;
+    if (opts.latticeFit !== false) {
+      // one planting grid for the whole field, fitted on the crown centres
+      // (closer to the trunk than the highest point of a big old crown)
+      const sx = new Float64Array(count + 1), sy = new Float64Array(count + 1);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const l = labels[y * w + x]; if (l) { sx[l] += x; sy[l] += y; } }
+      const centres = gridIdx.map((t) => [((sx[t + 1] / sizes[t + 1]) + 0.5) * pixel, (h - sy[t + 1] / sizes[t + 1] - 0.5) * pixel]);
+      const L = fitLattice(centres, a, b, design);
+      a = L.a; b = L.b;
+      latticeInfo = L.info; phaseAt = L.phaseAt;
+      if (opts.debugGrid) opts.debugGrid({ lattice: L.info, a, b });   // testing only
+      gridIdx.forEach((t, k) => {
+        const pl = L.place[k];
+        if (Math.abs(pl.du) <= 0.4 && Math.abs(pl.dv) <= 0.3) pos[t] = [pl.p, pl.q];
+        fitMs.push(Math.hypot(pl.du * a[0] + pl.dv * b[0], pl.du * a[1] + pl.dv * b[1]));
+      });
+    } else {
+      const gp = gridPositions(gridPts, a, b);
+      gridIdx.forEach((t, k) => { if (gp.placed[k]) pos[t] = gp.pos[k]; });
+      fitMs = Array.from(gp.fitM);
+    }
     // A tree whose top is a little off its planting position (a big or
     // leaning crown) takes the nearest empty position, as its placed
     // neighbours see it, instead of being merged into a neighbour.
@@ -1569,6 +1696,124 @@
         pos[c.t] = [c.p, c.q];
       }
     }
+
+    // Only part of the field (the grower's choice): the N planted rows
+    // counted from one side, e.g. the 25 eastern rows. Everything past the
+    // middle of the alley after the last chosen row is left out (not
+    // counted, not coloured, no lines). The rows are those of the planting
+    // grid measured on the whole image.
+    let rowsKept = null, validField = null, fullRowSpan = null, fullPlaces = null;
+    if (opts.rows && opts.rows.count > 0 && opts.rows.side) {
+      const side = String(opts.rows.side).toLowerCase();
+      const sv = { east: [1, 0], west: [-1, 0], north: [0, 1], south: [0, -1] }[side];
+      const ah = [a[0] / len(a), a[1] / len(a)];
+      let ac = [-ah[1], ah[0]];
+      if (sv && ac[0] * sv[0] + ac[1] * sv[1] < 0) ac = [-ac[0], -ac[1]];
+      const facing = sv ? ac[0] * sv[0] + ac[1] * sv[1] : 0;
+      if (!sv || facing < 0.5) {
+        rowsKept = { side, count: opts.rows.count, applied: false, reason: sv ? `the rows run towards the ${side}, so rows cannot be counted from that side` : "unknown side" };
+      } else {
+        const cOf = (p) => p[0] * ac[0] + p[1] * ac[1], uOf = (p) => p[0] * ah[0] + p[1] * ah[1];
+        const byQ = new Map();
+        for (let t = 0; t < count; t++) if (pos[t]) { const q = pos[t][1]; if (!byQ.has(q)) byQ.set(q, []); byQ.get(q).push(t); }
+        const rowList = [...byQ].filter(([, ts]) => ts.length >= 2).map(([q, ts]) => [q, percentile(ts.map((t) => cOf(pts[t])), 50), ts]).sort((p, q) => q[1] - p[1]);
+        const N = Math.min(opts.rows.count, rowList.length);
+        rowsKept = { side, count: N, rows_found: rowList.length, applied: N < rowList.length };
+        if (N < rowList.length) {
+          // the middle of the alley between row N and row N+1 (fitted along
+          // the rows, so a slight tilt of the rows is followed)
+          const fitRow = (ts) => {
+            let su = 0, sc = 0, suu = 0, suc = 0;
+            for (const t of ts) { const u = uOf(pts[t]), c = cOf(pts[t]); su += u; sc += c; suu += u * u; suc += u * c; }
+            const m = ts.length, d = m * suu - su * su;
+            const k = ts.length >= 6 && Math.abs(d) > 1e-6 ? (m * suc - su * sc) / d : 0;
+            return [sc / m - (k * su) / m, k];
+          };
+          const [c1, k1] = fitRow(rowList[N - 1][2]), [c2, k2] = fitRow(rowList[N][2]);
+          const cutAt = (u) => 0.5 * (c1 + k1 * u + c2 + k2 * u);
+          const keepRows = new Set(rowList.slice(0, N).map((r) => r[0]));
+          const outside = (p) => cOf(p) < cutAt(uOf(p));
+          // (the diagonals are still drawn on to the edge of the whole field,
+          // through the planting places of the rows left out)
+          validField = valid.slice();
+          fullPlaces = [];
+          for (let t = 0; t < count; t++) if (pos[t]) fullPlaces.push(pos[t].slice());
+          for (let t = 0; t < count; t++) if (pos[t]) fullRowSpan = fullRowSpan ? [Math.min(fullRowSpan[0], pos[t][1]), Math.max(fullRowSpan[1], pos[t][1])] : [pos[t][1], pos[t][1]];
+          const gone = new Uint8Array(count + 1);
+          for (let t = 0; t < count; t++) {
+            if (pos[t] ? !keepRows.has(pos[t][1]) : outside(pts[t])) { gone[t + 1] = 1; pos[t] = null; eligible[t] = false; }
+          }
+          // (a kept crown reaching a little past the cut stays whole)
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const i = y * w + x, l = labels[i];
+            if (gone[l]) { labels[i] = 0; mask[i] = 0; if (small) small[i] = 0; }
+            if (!(l && !gone[l]) && outside([(x + 0.5) * pixel, (h - y - 0.5) * pixel])) { valid[i] = 0; mask[i] = 0; if (small) small[i] = 0; }
+          }
+          rowsKept.cut_m = cutAt(0);
+        }
+      }
+    }
+
+    // Earlier thinning: the planting positions inside the rows where no tree
+    // stands (bare ground at the place) are counted for each colour of the
+    // two diagonal patterns. Where an earlier thinning took out one colour
+    // (e.g. Register), most of them are of that colour: the diagonals then
+    // follow that pattern, and the new thinning goes on with it.
+    const mod2 = (k) => ((k % 2) + 2) % 2;
+    const classOf = (style, p, q) => (style === "oblique" ? mod2(p) : mod2(p + q));
+    let established = null;
+    if (latticeInfo) {
+      const spotOf = (p, q) => {
+        let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+        for (let it = 0; it < 2; it++) { const u = p + ph[0], v = q + ph[1]; xy = [u * a[0] + v * b[0], u * a[1] + v * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+        return xy;
+      };
+      const occ = new Set(), span = new Map();
+      for (let t = 0; t < count; t++) if (pos[t]) {
+        const [p, q] = pos[t];
+        occ.add(p + "," + q);
+        const r = span.get(q);
+        span.set(q, r ? [Math.min(r[0], p), Math.max(r[1], p)] : [p, p]);
+      }
+      const rr = Math.max(1, Math.round((0.15 * len(a)) / pixel));
+      const counts = { true: [0, 0], oblique: [0, 0] }, perRow = new Map();
+      let bare = 0;
+      for (const [q, [p0, p1]] of span) for (let p = p0 + 1; p < p1; p++) {
+        if (occ.has(p + "," + q)) continue;
+        const [x, y] = spotOf(p, q);
+        const c = Math.floor(x / pixel), r = h - 1 - Math.floor(y / pixel);
+        if (c < rr || r < rr || c >= w - rr || r >= h - rr || !valid[r * w + c]) continue;
+        let canopy = 0, tot = 0;
+        for (let dy = -rr; dy <= rr; dy++) for (let dx = -rr; dx <= rr; dx++) { if (dx * dx + dy * dy > rr * rr) continue; tot++; if (mask[(r + dy) * w + c + dx]) canopy++; }
+        if (canopy > 0.25 * tot) continue;   // covered: not known to be empty
+        bare++;
+        counts.true[classOf("true", p, q)]++;
+        counts.oblique[classOf("oblique", p, q)]++;
+        if (!perRow.has(q)) perRow.set(q, { true: [0, 0], oblique: [0, 0] });
+        perRow.get(q).true[classOf("true", p, q)]++;
+        perRow.get(q).oblique[classOf("oblique", p, q)]++;
+      }
+      // The whole field, or a run of neighbouring rows (at least 8): an
+      // earlier thinning may have been done in one part of the field only
+      // (e.g. the northern rows of Register).
+      let best = null;
+      const rowIds = [...perRow.keys()].sort((p, q) => p - q);
+      const windows = [[0, rowIds.length - 1]];
+      for (let i = 0; i < rowIds.length; i++) for (let j = i + 7; j < rowIds.length; j++) windows.push([i, j]);
+      for (const style of ["true", "oblique"]) for (const [i, j] of windows) {
+        let c0 = 0, c1 = 0;
+        for (let k = i; k <= j; k++) { const e = perRow.get(rowIds[k])[style]; c0 += e[0]; c1 += e[1]; }
+        // (clearly more than chance: trees that died at random fall half on
+        // each colour; z = difference / sqrt(count) at least 3.5, or 4 for a
+        // part of the field, which is one of many tried)
+        const nE = c0 + c1, share = nE ? Math.max(c0, c1) / nE : 0;
+        const z = nE ? Math.abs(c0 - c1) / Math.sqrt(nE) : 0;
+        const whole = i === 0 && j === rowIds.length - 1;
+        if (nE >= 15 && share >= (whole ? 0.7 : 0.75) && z >= (whole ? 3.5 : 4) && (!best || z > best.z)) best = { style, cls: c0 >= c1 ? 0 : 1, share, z, empty: nE, rows: j - i + 1, whole, qLo: rowIds[i], qHi: rowIds[j] };
+      }
+      established = { bare_positions: bare, counts, found: best };
+    }
+    const thinnedClass = established && established.found ? established.found : null;
 
     // Label helpers.
     const relabel = (from, to) => {
@@ -1624,13 +1869,50 @@
     }
     relabel(from, to);
 
+    // After the pieces of a tree are joined, the middle of the whole crown
+    // says where the tree stands: a crown whose middle lies nearer to an
+    // EMPTY neighbouring place than to its own (its highest point leaned
+    // over to one side) takes that place, so it gets that place's colour.
+    let replaced = 0;
+    const vacated = new Set();
+    if (latticeInfo && opts.replaceByCentre !== false) {
+      const Ir = inv2(a, b);
+      const sx = new Float64Array(count + 1), sy = new Float64Array(count + 1), sn = new Float64Array(count + 1);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const l = labels[y * w + x]; if (l) { sx[l] += x; sy[l] += y; sn[l]++; } }
+      const taken = new Set();
+      for (let t = 0; t < count; t++) if (pos[t] && alive[t]) taken.add(pos[t][0] + "," + pos[t][1]);
+      const moves = [];
+      for (let t = 0; t < count; t++) {
+        if (!pos[t] || !alive[t] || !sn[t + 1]) continue;
+        const cxm = ((sx[t + 1] / sn[t + 1]) + 0.5) * pixel, cym = (h - sy[t + 1] / sn[t + 1] - 0.5) * pixel;
+        const phC = phaseAt(cxm, cym);
+        const fu = Ir[0][0] * cxm + Ir[0][1] * cym - phC[0], fv = Ir[1][0] * cxm + Ir[1][1] * cym - phC[1];
+        const p = Math.round(fu), q = Math.round(fv);
+        if (p === pos[t][0] && q === pos[t][1]) continue;
+        // (only to a neighbouring place along the row, and only when the
+        // middle is clearly there: more than 0.6 of a step from its own place)
+        if (q !== pos[t][1] || Math.abs(p - pos[t][0]) !== 1 || Math.abs(fu - pos[t][0]) < 0.6) continue;
+        moves.push({ t, p, q, err: Math.abs(fu - p) });
+      }
+      moves.sort((x, y) => x.err - y.err);
+      for (const m of moves) {
+        const key = m.p + "," + m.q;
+        if (taken.has(key)) continue;
+        taken.delete(pos[m.t][0] + "," + pos[m.t][1]);
+        vacated.add(pos[m.t][0] + "," + pos[m.t][1]);
+        taken.add(key);
+        pos[m.t] = [m.p, m.q];
+        replaced++;
+      }
+    }
+
     // Empty planting positions covered by canopy: the canopy closest to the
     // position becomes its crown (so touching crowns alternate EVEN / ODD).
     const knots = pts.map((p) => p.slice());
     const site = new Map();
     for (let t = 0; t < count; t++) if (pos[t] && alive[t]) site.set(siteOf(pos[t]), t);
     const extra = [];
-    let overhangKept = 0;
+    let overhangKept = 0, bareKept = 0;
     const radius = Math.ceil(inRow / pixel);
     const minArea = 0.2 * percentile(Array.from({ length: count }, (_, t) => sizes[t + 1]).filter((s, t) => alive[t] && eligible[t]), 50);
     for (const t of [...site.values()]) {
@@ -1648,6 +1930,7 @@
           if (sc < 0 || sr < 0 || sc >= w || sr >= h) continue;
           const at = labels[sr * w + sc];
           const left = q === 1 ? t : null;
+          if (vacated.has((i + q) + "," + j)) continue;   // the tree moved off this place: no tree here
           const owners = [t + 1, right + 1].filter((l) => l === at);
           if (!owners.length) continue;  // bare: missing tree
           const r0 = Math.max(0, sr - radius), r1 = Math.min(h - 1, sr + radius);
@@ -1669,6 +1952,21 @@
             for (const v of [ux > 0 ? u - 1 : -1, ux < w - 1 ? u + 1 : -1, u - w, u + w]) if (v >= 0 && set.has(v) && !seen.has(v)) { seen.add(v); stack.push(v); }
           }
           if (seen.size < minArea) continue;
+          // A tree stands in its canopy: the place itself must be well inside
+          // canopy (a sliver of a neighbour's crown at the edge of a gap, the
+          // place itself on bare ground, is no tree).
+          if (opts.inferredCover !== false) {
+            const rc = Math.max(1, Math.round((0.2 * inRow) / pixel));
+            let cov = 0, tot = 0;
+            for (let dy = -rc; dy <= rc; dy++) for (let dx = -rc; dx <= rc; dx++) {
+              if (dx * dx + dy * dy > rc * rc) continue;
+              const yy = sr + dy, xx = sc + dx;
+              if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue;
+              tot++;
+              if (labels[yy * w + xx] > 0) cov++;
+            }
+            if (cov < 0.9 * tot) { bareKept++; continue; }
+          }
           // With the DSM: only a tree of its own. Its canopy rises to its own
           // top, with a dip between it and the neighbour's top; canopy that
           // keeps rising into the neighbour is the neighbour's branches
@@ -1677,7 +1975,14 @@
           // (off by default: in closed canopy the elevation model cannot tell
           // touching trees of one height apart from spreading branches, and
           // real trees would be lost)
-          if (chm && score && opts.inferredNeedsTop === true) {
+          // (on the colour an earlier thinning took out, a place covered by
+          // the neighbours' branches is usually a tree that was removed:
+          // there it counts only with a top of its own)
+          // (only in the rows where the earlier thinning is seen)
+          const onThinned = !!(opts.inferredNeedsTop !== false && thinnedClass && classOf(thinnedClass.style, i + q, j) === thinnedClass.cls
+            && (thinnedClass.whole || (j >= thinnedClass.qLo && j <= thinnedClass.qHi)));
+          const needTop = opts.inferredNeedsTop === true || onThinned;
+          if (chm && score && needTop) {
             let hp = -1;
             for (const u of seen) if (hp < 0 || score[u] > score[hp]) hp = u;
             const hx = hp % w, hy = (hp / w) | 0, hTop = score[hp];
@@ -1694,6 +1999,9 @@
                 if (x >= 0 && y >= 0 && x < w && y < h) lo = Math.min(lo, score[y * w + x]);
               }
               if (hTop - lo >= Math.max(0.5, 0.1 * hTop)) continue;          // a dip: its own top
+              // (on the family an earlier thinning took out, only a clear dip
+              // shows a tree: the kept neighbours have grown over the gap)
+              if (onThinned) { ownTop = false; continue; }
               // no clear dip (touching trees of one height often have none):
               // still its own tree when its highest point lies inside it,
               // away from the neighbour; only canopy whose highest point is
@@ -1919,7 +2227,7 @@
       const rowSp = len(b);
       // search radius: a quarter of the tree spacing; a third where the
       // trees stand irregularly along their rows (positions less exact)
-      const fitErr = percentile(Array.from(gp.fitM).filter(Number.isFinite), 50) || 0;
+      const fitErr = percentile(fitMs.filter(Number.isFinite), 50) || 0;
       const rIn = (fitErr > 0.12 * inRow ? 0.35 : 0.25) * inRow, rOut = rIn + 1.5, R = Math.ceil(rOut / pixel), bw = 2 * R + 1;
       const free = (k) => valid[k] && !labels[k] && !trimmedAway[k];
       const compOf = new Int32Array(bw * bw);
@@ -3086,7 +3394,9 @@
     // true diagonal looks nearly vertical on the map), else the true one.
     const diagOptions = (m) => [[[m * a[0] + b[0], m * a[1] + b[1]], [m, 1]], [[m * a[0] - b[0], m * a[1] - b[1]], [m, -1]]].sort((p, q) => gapTo(angle(p[0])) - gapTo(angle(q[0])));
     let diagStyle = opts.diagonalStyle || "auto";
-    if (diagStyle === "auto") { const ra = angle(a); diagStyle = Math.min(ra, 180 - ra) < 20 ? "oblique" : "true"; }
+    // Automatic: the pattern of an earlier thinning where there is one, else
+    // the true diagonal (the trees straight across a row always differ).
+    if (diagStyle === "auto") diagStyle = thinnedClass ? thinnedClass.style : "true";
     const options = diagOptions(diagStyle === "oblique" ? 2 : 1);
     const [vector, stepDir] = options[0];
     const stepM = len(vector);
@@ -3094,10 +3404,17 @@
     const dir = [vector[0] / stepM, vector[1] / stepM];
     let normal = [-dir[1], dir[0]];
     if (normal[0] < 0) normal = [-normal[0], -normal[1]];
-    // Numbering from the planting grid (D01 / D02 stay at the same corner);
-    // each crown's diagonal from its position after the row alternation.
+    // Numbering from the planting grid (D01 / D02 stay at the same corner).
+    // Each crown's diagonal comes from its PLANTING POSITION (row, place in
+    // the row): a diagonal runs on through a place where a tree is missing
+    // or was not seen, so a gap never shifts it, and the trees straight
+    // across a row always have opposite colours (growers' rule). Two trees
+    // either side of one missing tree therefore have the same colour.
+    // (opts.alternateRows: true restores the old rule that moved whole runs
+    // of trees across gaps so that the colours alternate tree by tree.)
+    const latticeMode = opts.alternateRows !== true;
     const baseIndex = pos.map((p) => (p ? p[0] * stepDir[1] - p[1] * stepDir[0] : null));
-    const alt = opts.alternateRows === false
+    const alt = latticeMode
       ? { shifted: pos, moved: new Uint8Array(total), extraSteps: 0 }
       : alternateAlongRows(pos, aliveAll, stepDir, opts.coordinateMoves !== false);
     const index = alt.shifted.map((p) => (p ? p[0] * stepDir[1] - p[1] * stepDir[0] : null));
@@ -3111,7 +3428,10 @@
       trend = keys.reduce((s, k, i) => s + (k - mk) * (meanOff[i] - mo), 0);
     }
     const sign = trend > 0 ? 1 : -1;
-    const first = sign > 0 ? keys[keys.length - 1] : keys[0];
+    // (with only some rows analysed, the numbering covers the whole field:
+    // the diagonals go on through the rows left out)
+    const keysAll = fullPlaces ? [...new Set(keys.concat(fullPlaces.map(([p, q]) => p * stepDir[1] - q * stepDir[0])))].sort((p, q) => p - q) : keys;
+    const first = sign > 0 ? keysAll[keysAll.length - 1] : keysAll[0];
     const numberOf = (k) => (first - k) * sign + 1;
     const diagonal = new Int32Array(total);
     for (let t = 0; t < total; t++) diagonal[t] = index[t] !== null ? numberOf(index[t]) : 0;
@@ -3132,6 +3452,21 @@
     const validAt = (x, y) => {
       const c = Math.floor(x / pixel), r = h - 1 - Math.floor(y / pixel);
       return c >= 0 && r >= 0 && c < w && r < h && valid[r * w + c] === 1;
+    };
+    // Where the diagonal lines run: the whole field, also the rows left out
+    // of the analysis (only the chosen rows are coloured and counted; the
+    // lines go on to the edge of the field).
+    const lineField = validField || valid;
+    const lineFieldAt = (x, y) => {
+      const c = Math.floor(x / pixel), r = h - 1 - Math.floor(y / pixel);
+      return c >= 0 && r >= 0 && c < w && r < h && lineField[r * w + c] === 1;
+    };
+    // a planting place from the planting grid of the whole field (in rows
+    // whose trees were left out of the analysis)
+    const spotOnGrid = (p, q) => {
+      let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+      for (let it = 0; it < 2; it++) { const uu = p + ph[0], vv = q + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+      return xy;
     };
     const diagOfLabel = new Int32Array(total + 1);
     for (let t = 0; t < total; t++) if (aliveAll[t]) diagOfLabel[t + 1] = diagonal[t];
@@ -3400,7 +3735,67 @@
     // own place in the grid, of the colour opposite to the crowns next to
     // them along the row.
     const preAssigned = new Uint8Array(total);
-    if (opts.offGridOnLines !== false) {
+    // planting position (place, row) -> its tree, and where a planting
+    // position is on the ground: from the trees around it (each says where
+    // the place is, one grid step at a time; the trees beside it in its own
+    // row count most), so a missing tree's place is where it was planted.
+    const siteT = new Map();
+    for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) siteT.set(pos[t][0] + "," + pos[t][1], t);
+    const spotXY = (p, q) => {
+      for (const [rp, rq] of [[3, 1], [6, 2]]) {
+        const pr = [];
+        for (let dq = -rq; dq <= rq; dq++) for (let dp = -rp; dp <= rp; dp++) {
+          if (!dp && !dq) continue;
+          const t = siteT.get((p + dp) + "," + (q + dq));
+          if (t === undefined) continue;
+          const m = mids[t];
+          pr.push([m[0] - dp * a[0] - dq * b[0], m[1] - dp * a[1] - dq * b[1], 1 / (dp * dp + 4 * dq * dq)]);
+        }
+        if (pr.length < 2) continue;
+        const mx = percentile(pr.map((e) => e[0]), 50), my = percentile(pr.map((e) => e[1]), 50);
+        let sx = 0, sy = 0, sw = 0;
+        for (const [x, y, wt] of pr) if (Math.hypot(x - mx, y - my) <= 0.35 * inRow) { sx += wt * x; sy += wt * y; sw += wt; }
+        return sw ? [sx / sw, sy / sw] : [mx, my];
+      }
+      return null;
+    };
+    const offPos = new Map();
+    if (latticeMode) {
+      // A crown off the planting grid (a young tree replanted beside the
+      // place, a tree planted a little off) belongs to the planting position
+      // nearest to it, as the placed trees around it see it, and takes that
+      // position's diagonal.
+      const Ig = inv2(a, b);
+      const placedT = [];
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) placedT.push(t);
+      const cellG = 2 * Math.max(inRow, rowSpacing), bucketsG = new Map();
+      for (const s of placedT) {
+        const k = Math.floor(pts[s][0] / cellG) + "," + Math.floor(pts[s][1] / cellG);
+        if (!bucketsG.has(k)) bucketsG.set(k, []);
+        bucketsG.get(k).push(s);
+      }
+      for (let t = 0; t < total; t++) {
+        if (!aliveAll[t] || pos[t]) continue;
+        const bx = Math.floor(pts[t][0] / cellG), by = Math.floor(pts[t][1] / cellG);
+        const near = [];
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const s of bucketsG.get((bx + dx) + "," + (by + dy)) || []) {
+          near.push([Math.hypot(pts[s][0] - pts[t][0], pts[s][1] - pts[t][1]), s]);
+        }
+        if (!near.length) continue;
+        near.sort((p, q) => p[0] - q[0]);
+        const ps = [], qs = [];
+        for (const [, s] of near.slice(0, 6)) {
+          const ex = pts[t][0] - pts[s][0], ey = pts[t][1] - pts[s][1];
+          ps.push(pos[s][0] + Ig[0][0] * ex + Ig[0][1] * ey);
+          qs.push(pos[s][1] + Ig[1][0] * ex + Ig[1][1] * ey);
+        }
+        const p = Math.round(percentile(ps, 50)), q = Math.round(percentile(qs, 50));
+        offPos.set(t, [p, q]);
+        diagonal[t] = numberOf(p * stepDir[1] - q * stepDir[0]);
+        diagOfLabel[t + 1] = diagonal[t];
+        preAssigned[t] = 1;
+      }
+    } else if (opts.offGridOnLines !== false) {
       const Ig = inv2(a, b);
       const placedT = [];
       for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t] && alt.shifted[t]) placedT.push(t);
@@ -3506,25 +3901,38 @@
       const rowKeys = [...vRow.keys()].sort((p, q) => p - q);
       const rowOf = (t) => {
         if (pos[t]) return pos[t][1];
+        if (offPos.has(t)) return offPos.get(t)[1];
         const v = V(mids[t]);
         let best = null, bd = Infinity;
         for (const r of rowKeys) { const d = Math.abs(vRow.get(r) - v); if (d < bd) { bd = d; best = r; } }
         return best;
       };
-      const nums = [...byDiag.keys()].sort((p, q) => p - q);
+      const nums = [...new Set([...byDiag.keys()].concat(fullPlaces && latticeMode ? keysAll.map(numberOf) : []))].sort((p, q) => p - q);
       const K = new Map();
       for (const num of nums) {
         const m = new Map();
-        for (const t of byDiag.get(num)) {
+        for (const t of byDiag.get(num) || []) {
           const r = rowOf(t);
           if (r === null) continue;
           const u = U(mids[t]), v = V(mids[t]), wt = Math.max(1, area2[t + 1]);
           const e = ext.get(t), small = e ? e[1] - e[0] < 2.5 : false;
+          // (a crown off the grid standing out in the alley between rows keeps
+          // its colour but the line does not detour to it: no spike)
+          if (latticeMode && !pos[t] && vRow.has(r) && Math.abs(v - vRow.get(r)) > 0.3 * rowSpacing) continue;
+          // (likewise one standing well beside its planting place, e.g. close
+          // to the tree of the next place: the line keeps to the grid)
+          if (latticeMode && !pos[t] && offPos.has(t)) {
+            const [pp, qq] = offPos.get(t), sp = spotXY(pp, qq);
+            if (sp && Math.abs(U(sp) - u) > 0.35 * inRow) continue;
+          }
           const k = m.get(r);
           const kn = { u, v, w: wt, crown: true, small, t };
+          // (a second crown of the line in the same row is visited only when
+          // it stands beside the first, e.g. a young tree next to the place)
+          const close = !latticeMode || Math.abs(kn.u - (k ? k.u : kn.u)) <= 0.35 * inRow;
           if (!k) m.set(r, kn);
-          else if (wt > k.w) { kn.more = (k.more || []).concat([{ ...k, more: undefined }]); m.set(r, kn); }
-          else (k.more = k.more || []).push(kn);
+          else if (wt > k.w) { kn.more = close ? (k.more || []).concat([{ ...k, more: undefined }]) : (k.more || []); m.set(r, kn); }
+          else if (close) (k.more = k.more || []).push(kn);
         }
         K.set(num, m);
       }
@@ -3537,7 +3945,40 @@
       const sg = sumS < 0 ? -1 : 1, perStep = inRow;
       // knots in rows without a tree of the line
       const filled = new Map(nums.map((num) => [num, new Map(K.get(num))]));
-      for (const num of nums) {
+      if (latticeMode && rowKeys.length) {
+        // In a row where the line has no tree it goes through the planting
+        // position where its tree was (or would be): the diagonal runs on
+        // through a missing tree, from field edge to field edge.
+        for (const num of nums) {
+          const own = K.get(num), k = first - (num - 1) * sign;
+          const rLo = fullRowSpan ? Math.min(rowKeys[0], fullRowSpan[0]) : rowKeys[0], rHi = fullRowSpan ? Math.max(rowKeys[rowKeys.length - 1], fullRowSpan[1]) : rowKeys[rowKeys.length - 1];
+          for (let r = rLo; r <= rHi; r++) {
+            if (own.has(r)) continue;
+            const p = (k + r * stepDir[0]) * stepDir[1];
+            const xy = spotXY(p, r) || (fullRowSpan && phaseAt ? spotOnGrid(p, r) : null);
+            if (!xy || !lineFieldAt(xy[0], xy[1])) continue;
+            // where the two neighbours' branches (the other colour) close
+            // over the empty place, the line crosses the row where there is
+            // least of them, close to the place (within a third of a step)
+            const fam = Math.abs(num) % 2, half = 0.45 * rowSpacing, u0 = U(xy), v0 = V(xy);
+            const otherAcross = (uu) => {
+              let c = 0;
+              for (let s = -half; s <= half; s += pixel) {
+                const [x, y] = toXY(uu, v0 + s), l = labelAt(x, y);
+                if (l > 0 && diagOfLabel[l] !== 0 && Math.abs(diagOfLabel[l]) % 2 !== fam) c++;
+              }
+              return c * pixel;
+            };
+            let bestU = u0, bestC = otherAcross(u0);
+            if (bestC > 0) for (let du = -0.33 * inRow; du <= 0.33 * inRow + 1e-9; du += 0.2) {
+              const c = otherAcross(u0 + du) + 0.1 * Math.abs(du);
+              if (c < bestC - 1e-9) { bestC = c; bestU = u0 + du; }
+            }
+            filled.get(num).set(r, { u: bestU, v: v0, w: 1, crown: false, spot: true });
+          }
+        }
+      }
+      for (const num of latticeMode ? [] : nums) {
         const own = K.get(num), rs = [...own.keys()].sort((p, q) => p - q);
         if (!rs.length) continue;
         for (const r of rowKeys) {
@@ -3585,7 +4026,7 @@
         if (at.length < 2) continue;
         const blocks = [];
         for (const [num, k] of at) {
-          const wi = k.crown ? 100 : 1;
+          const wi = k.crown ? 100 : k.spot ? 30 : 1;
           blocks.push({ sum: wi * (sg * k.u - gapL * num), w: wi, n: 1 });
           while (blocks.length > 1 && blocks[blocks.length - 2].sum / blocks[blocks.length - 2].w > blocks[blocks.length - 1].sum / blocks[blocks.length - 1].w) {
             const top = blocks.pop(), below = blocks[blocks.length - 1];
@@ -3604,7 +4045,7 @@
       };
       const edgeAlong = (u0, v0, dir) => {
         let d = 0;
-        for (let s = 0.5; s < 2000; s += 0.5) { const [x, y] = toXY(u0 + dir * slope * s, v0 + dir * s); if (!validAt(x, y)) break; d = s; }
+        for (let s = 0.5; s < 2000; s += 0.5) { const [x, y] = toXY(u0 + dir * slope * s, v0 + dir * s); if (!lineFieldAt(x, y)) break; d = s; }
         return d + 0.5;
       };
       // Inside a row the line goes straight across it: through its own tree
@@ -3646,17 +4087,47 @@
         const nb = Math.max(3, Math.ceil(lenB / 0.25));
         for (let s = 0; s < nb; s++) { const d = lenB * (1 - s / nb); line.push([f.u - slope * d, f.v - d]); }
         line.push([f.u, f.v]);
+        // In the alley between two rows the line makes its step along the
+        // row; it makes it where it crosses least canopy of the other colour
+        // (earlier or later, steeper or gentler, among a few smooth S shapes;
+        // the plain S unless another one is clearly freer).
+        const famL = Math.abs(num) % 2;
+        const otherDepth = depthIn[1 - famL];
+        const isOther = (u, v) => {
+          const [x, y] = toXY(u, v);
+          const c = Math.floor(x / pixel), r = h - 1 - Math.floor(y / pixel);
+          return c >= 0 && r >= 0 && c < w && r < h && otherDepth[r * w + c] * pixel > edgeTol;
+        };
+        const sm = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+        // (among a few smooth S shapes: earlier or later, steeper or gentler;
+        // the plain S unless another one crosses clearly less of the other
+        // colour)
+        const shapes = [[0.5, 1]];
+        if (latticeMode && opts.alleyRoute !== false) for (const c of [0.15, 0.25, 0.35, 0.45, 0.5, 0.55, 0.65, 0.75, 0.85]) for (const wd of [0.3, 0.5, 0.75, 1]) if (c !== 0.5 || wd !== 1) shapes.push([c, wd]);
         for (let q = 0; q + 1 < ks.length; q++) {
           const a0 = ks[q], a1 = ks[q + 1], steps = Math.max(3, Math.ceil((a1.v - a0.v) / 0.25));
+          const long = a1.v - a0.v > 1.6 * rowSpacing;
+          let shape = shapes[0];
+          if (!a0.flat && !long && across && shapes.length > 1 && Math.abs(a1.u - a0.u) > 0.05) {
+            let bestC = Infinity;
+            for (const [c, wd] of shapes) {
+              let cost = 0;
+              for (let s = 1; s < 2 * steps; s++) { const t = s / (2 * steps); if (isOther(a0.u + (a1.u - a0.u) * sm((t - c) / wd + 0.5), a0.v + (a1.v - a0.v) * t)) cost += 0.5; }
+              cost += 0.3 * (Math.abs(c - 0.5) + Math.abs(wd - 1));
+              if (cost < bestC - 1e-9) { bestC = cost; shape = [c, wd]; }
+            }
+          }
           for (let s = 1; s <= steps; s++) {
             const t = s / steps;
-            const g = a0.flat ? 0 : across ? t * t * (3 - 2 * t) : S(t);   // straight across inside the row, a smooth S between rows
+            // straight across inside the row, a smooth S between rows (and a
+            // straight line where it crosses rows without image)
+            const g = a0.flat ? 0 : long ? t : across ? sm((t - shape[0]) / shape[1] + 0.5) : S(t);
             line.push([a0.u + (a1.u - a0.u) * g, a0.v + (a1.v - a0.v) * t]);
           }
         }
         const ne = Math.max(3, Math.ceil(lenE / 0.25));
         for (let s = 1; s <= ne; s++) { const d = (lenE * s) / ne; line.push([l.u + slope * d, l.v + d]); }
-        line.knots = ks0.filter((k) => k.crown).map((k) => [k.u, k.v, k.small]);
+        line.knots = ks0.filter((k) => k.crown || k.spot).map((k) => [k.u, k.v, k.small]);
         uvLines.set(num, line);
       }
     } else for (const [number, members] of [...byDiag.entries()].sort((p, q) => p[0] - q[0])) {
@@ -3750,7 +4221,7 @@
     untangle(true);
     if (lanes) {
       // lanes are in order already; a light smoothing, order kept
-      for (let round = 0; round < (opts.laneSmooth ?? 1); round++) {
+      for (let round = 0; round < (opts.laneSmooth ?? (latticeMode ? 0 : 1)); round++) {
         for (const s of samples.values()) s.u = smooth(s.u);
         untangle(true);
       }
@@ -3760,7 +4231,7 @@
       // spread smoothly over at least 3 m on each side (a gentle wave); a
       // bend is kept only where it takes the line off the other colour, and
       // the lines never cross (they give way to each other last).
-      if (opts.laneAvoid !== false) {
+      if (opts.laneAvoid ?? !latticeMode) {
         const otherL = (number, u, v) => {
           const [x, y] = toXY(u, v);
           const c = Math.floor(x / pixel), r = h - 1 - Math.floor(y / pixel);
@@ -3801,6 +4272,74 @@
             if (onOther(tried) >= onOther(s.u)) continue;
             anyMoved = true;
             for (let i = 0; i < s.u.length; i++) { s.u[i] = tried[i]; if (shift[i]) s.w[i] = 20; }
+          }
+          untangle(true);
+          if (!anyMoved) break;
+        }
+      }
+      // Lines on the planting grid: only where a line crosses an alley over
+      // a crown of the other colour (its branches reaching into the alley),
+      // it bends around it, to the nearer free side (up to 0.3 tree
+      // spacings). Inside its own trees and at the empty places it stays put
+      // (the bend fades out over 1 m before them); a bend is kept only if it
+      // takes the line off the other colour and makes no sharp turn.
+      if (latticeMode && opts.alleyAvoid !== false) {
+        const otherA = (number, u, v) => {
+          const [x, y] = toXY(u, v);
+          const c = Math.floor(x / pixel), r = h - 1 - Math.floor(y / pixel);
+          if (c < 0 || r < 0 || c >= w || r >= h) return false;
+          return depthIn[1 - (Math.abs(number) % 2)][r * w + c] * pixel > edgeTol;
+        };
+        const ownA = (number, u, v) => { const [x, y] = toXY(u, v), l = labelAt(x, y); return l > 0 && diagOfLabel[l] !== 0 && Math.abs(diagOfLabel[l]) % 2 === Math.abs(number) % 2; };
+        const sharp = (arr) => { let c = 0; const k = 6; for (let i = k; i + k < arr.length; i++) { const d0 = arr[i] - arr[i - k], d1 = arr[i + k] - arr[i]; if (d0 * d1 < 0 && Math.abs(d0) > 0.5 && Math.abs(d1) > 0.5) c++; } return c; };
+        const reachA = 0.3 * inRow;
+        for (let round = 0; round < 3; round++) {
+          let anyMoved = false;
+          for (const [number, s] of samples) {
+            const n2 = s.u.length;
+            const kv = ((uvLines.get(number) || {}).knots || []).map((k) => k[1]);
+            const locked = new Uint8Array(n2);
+            for (let i = 0; i < n2; i++) {
+              const v = (s.k0 + i) * STEP;
+              if (ownA(number, s.u[i], v)) locked[i] = 1;
+              else for (const k of kv) if (Math.abs(k - v) <= 0.75) { locked[i] = 1; break; }
+            }
+            s.w = new Float64Array(n2);
+            for (let i = 0; i < n2; i++) s.w[i] = locked[i] ? 30 : 1;
+            // distance (m along the line) to the nearest locked point
+            const dl = new Float64Array(n2).fill(Infinity);
+            for (let i = 0, last = -Infinity; i < n2; i++) { if (locked[i]) last = i; dl[i] = (i - last) * STEP; }
+            for (let i = n2 - 1, last = Infinity; i >= 0; i--) { if (locked[i]) last = i; dl[i] = Math.min(dl[i], (last - i) * STEP); }
+            const shift = new Float64Array(n2);
+            let need = 0;
+            for (let i = 0; i < n2; i++) {
+              if (locked[i]) continue;
+              const v = (s.k0 + i) * STEP, u = s.u[i];
+              if (!otherA(number, u, v)) continue;
+              need++;
+              for (let d = pixel / 2; d <= reachA; d += pixel / 2) {
+                const freeL = !otherA(number, u - d, v), freeR = !otherA(number, u + d, v);
+                if (!freeL && !freeR) continue;
+                shift[i] = (freeL ? -1 : 1) * (d + 0.2);
+                break;
+              }
+            }
+            if (!need) continue;
+            const total2 = new Float64Array(n2);
+            for (let i = 0; i < n2; i++) {
+              if (!shift[i]) continue;
+              const spreadK = Math.round(Math.max(1.5, 2 * Math.abs(shift[i])) / STEP);
+              for (let j = Math.max(0, i - spreadK); j <= Math.min(n2 - 1, i + spreadK); j++) {
+                const t2 = Math.abs(j - i) / (spreadK + 1), f = shift[i] * (1 - t2 * t2 * (3 - 2 * t2));
+                if (Math.abs(f) > Math.abs(total2[j])) total2[j] = f;
+              }
+            }
+            for (let j = 0; j < n2; j++) { const r = Math.min(1, dl[j] / 1.0); total2[j] *= r * r * (3 - 2 * r); }
+            const tried = s.u.map((u, i) => u + total2[i]);
+            const onOther = (arr) => { let o = 0; for (let i = 0; i < arr.length; i++) if (otherA(number, arr[i], (s.k0 + i) * STEP)) o++; return o; };
+            if (onOther(tried) >= onOther(s.u) || sharp(tried) > sharp(s.u)) continue;
+            anyMoved = true;
+            for (let i = 0; i < n2; i++) s.u[i] = tried[i];
           }
           untangle(true);
           if (!anyMoved) break;
@@ -3949,7 +4488,7 @@
     // crowns. Where the steps above moved it off, it is pulled back (the
     // pull spread smoothly from tree to tree, fading out past the end trees),
     // and in keeping the lines apart those points hold their place.
-    if (opts.pinCentres !== false) {
+    if (opts.pinCentres ?? !latticeMode) {
       for (let round = 0; round < 3; round++) {
         for (const [number, s] of samples) {
           const kn = (uvLines.get(number) || {}).knots || [];
@@ -4007,8 +4546,8 @@
       const s = samples.get(number);
       const pts2 = s ? Array.from(s.u, (u, i) => toXY(u, (s.k0 + i) * STEP)) : uv.map(([u, v]) => toXY(u, v));
       let i0 = 0, i1 = pts2.length - 1;
-      while (i0 <= i1 && !validAt(pts2[i0][0], pts2[i0][1])) i0++;
-      while (i1 >= i0 && !validAt(pts2[i1][0], pts2[i1][1])) i1--;
+      while (i0 <= i1 && !lineFieldAt(pts2[i0][0], pts2[i0][1])) i0++;
+      while (i1 >= i0 && !lineFieldAt(pts2[i1][0], pts2[i1][1])) i1--;
       // Past its first and last own crown, a line runs on to the field edge
       // (it never starts or ends in the middle of the field). Only with
       // opts.trimTails it stops before a crown of the other colour instead.
@@ -4040,6 +4579,7 @@
     for (let t = 0; t < total; t++) {
       if (!aliveAll[t] || pos[t]) continue;
       if (preAssigned[t]) {
+        if (latticeMode) continue;   // its planting position decides
         // joined its line before it was drawn; only if that line was pushed
         // off it (to keep the lines apart) and another runs through it, it
         // takes that one
@@ -4061,7 +4601,7 @@
     // along the row (nearest crown on each side within 1.5 tree spacings).
     const parity = (d) => Math.abs(d) % 2;
     let recoloured = 0;
-    if (opts.alternateRows !== false) {
+    if (!latticeMode) {
       const drawnLines = [...lines.entries()].filter(([, list]) => list.length);
       for (let t = 0; t < total; t++) {
         if (!aliveAll[t] || pos[t] || !diagonal[t] || preAssigned[t]) continue;
@@ -4099,8 +4639,39 @@
     for (const list of byRow.values()) {
       list.sort((p, q) => pos[p][0] - pos[q][0]);
       for (let k = 1; k < list.length; k++) {
+        // (planting rule: trees on NEIGHBOURING planting positions; across a
+        // missing tree the two trees have the same colour by design)
+        if (latticeMode && pos[list[k]][0] - pos[list[k - 1]][0] !== 1) continue;
         rowPairs++;
         if (parity(diagonal[list[k]]) === parity(diagonal[list[k - 1]])) rowSame++;
+      }
+    }
+    // Check (the planting grid): two trees near each other must be as many
+    // grid steps apart as their numbers say (along the row and across), so
+    // no diagonal slips by a tree anywhere.
+    let slipPairs = 0, slips = 0, acrossSame = 0, acrossPairs = 0;
+    {
+      const Ic = inv2(a, b);
+      for (let t = 0; t < total; t++) {
+        if (!aliveAll[t] || !pos[t]) continue;
+        if (latticeInfo && !young[t] && !inferred[t]) {
+          // the middle of the crown must be on its own place (within half a
+          // grid step), else it belongs to a neighbouring place
+          slipPairs++;
+          const phM = phaseAt(mids[t][0], mids[t][1]);
+          const fu = Ic[0][0] * mids[t][0] + Ic[0][1] * mids[t][1] - phM[0] - pos[t][0];
+          const fv = Ic[1][0] * mids[t][0] + Ic[1][1] * mids[t][1] - phM[1] - pos[t][1];
+          if (Math.abs(fu) > 0.5 || Math.abs(fv) > 0.5) slips++;
+        }
+        for (const [dp, dq] of [[1, 0], [2, 0], [0, 1], [1, 1], [-1, 1]]) {
+          const s = siteT.get((pos[t][0] + dp) + "," + (pos[t][1] + dq));
+          if (s === undefined || !aliveAll[s]) continue;
+          if (dp === 0 && dq === 1) { acrossPairs++; if (parity(diagonal[t]) === parity(diagonal[s])) acrossSame++; }
+          if (latticeInfo || young[t] || young[s] || inferred[t] || inferred[s]) continue;
+          slipPairs++;
+          const ex = pts[s][0] - pts[t][0] - dp * a[0] - dq * b[0], ey = pts[s][1] - pts[t][1] - dp * a[1] - dq * b[1];
+          if (Math.abs(Ic[0][0] * ex + Ic[0][1] * ey) > 0.5 || Math.abs(Ic[1][0] * ex + Ic[1][1] * ey) > 0.5) slips++;
+        }
       }
     }
     let crossedOwn = 0, onGrid = 0;
@@ -4161,7 +4732,9 @@
     const bearing = (v) => ((Math.atan2(v[0], v[1]) * 180) / Math.PI + 360) % 180;
     return {
       crowns,
-      diagonals: [...lines.entries()].map(([number, pieces3]) => ({ number, pieces: pieces3 })),
+      // (guide: a diagonal with no tree in the rows analysed, drawn on through
+      // the rows left out so the lines cover the whole field)
+      diagonals: [...lines.entries()].map(([number, pieces3]) => (byDiag.has(number) ? { number, pieces: pieces3 } : { number, pieces: pieces3, guide: true })),
       settings: {
         in_row_spacing_m: inRow,
         grid_vectors_m: { in_row: a, across: b },
@@ -4198,6 +4771,25 @@
         line_points_moved_to_avoid_crossing: linesMoved,
         row_neighbours: rowPairs,
         row_neighbours_same_colour: rowSame,
+        colour_rule: latticeMode ? "planting_position" : "alternate_trees",
+        across_row_neighbours: acrossPairs,
+        across_row_same_colour: acrossSame,
+        grid_pairs_checked: slipPairs,
+        grid_position_slips: slips,
+        design_ft: design,
+        area_analysed: areaUsed,
+        rows_analysed: rowsKept,
+        lattice_fit: latticeInfo,
+        // earlier thinning: the family (EVEN / ODD) it took out, which the
+        // new thinning continues
+        established_thinning: established && {
+          bare_positions: established.bare_positions, counts: established.counts,
+          style: thinnedClass ? thinnedClass.style : null, share: thinnedClass ? thinnedClass.share : null,
+          rows: thinnedClass && !thinnedClass.whole ? thinnedClass.rows : null,
+          family: thinnedClass && thinnedClass.style === diagStyle ? (mod2(thinnedClass.cls - first) === 0 ? "ODD" : "EVEN") : null,
+        },
+        inferred_rejected_bare: bareKept,
+        crowns_moved_to_place_of_their_middle: replaced,
         crowns_crossed_by_their_diagonal: onGrid ? crossedOwn / onGrid : null,
       },
       segmentation: {
@@ -4217,6 +4809,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-11-20",
+    VERSION: "2026-12-03",
   };
 })();
