@@ -547,24 +547,20 @@
   }
 
   // Fields whose layout the grower gave (planting design, and the part of the
-  // field to be thinned), recognised from the image's file name. Only a
-  // starting point: every value can be changed in the window.
-  // The whole field is always analysed (every tree segmented, every diagonal
-  // from field edge to field edge); "Rows to analyse" can still limit it.
+  // field to be thinned), recognised from the image's file name. Only the
+  // part to be thinned is segmented and coloured; the diagonals run on to
+  // the end of the field. Every value can still be changed in the window.
   const FIELD_PRESETS = [
-    { test: /barber/i, name: "Barber", design: [20, 40] },
-    { test: /bennett/i, name: "Bennett", design: [20, 40] },
+    { test: /barber/i, name: "Barber", design: [20, 40], rows: ["east", 25] },
+    { test: /bennett/i, name: "Bennett", design: [20, 40], rows: ["east", 36] },
     { test: /folkert.*north|north.*folkert/i, name: "General Folkert North", design: [25, 50] },
-    // Two plantings: the older block (north of the cross alley, west of the
-    // two long young rows on the east side; 25 x 50 ft) and the younger
-    // block around it (its own spacing, measured). Each gets its own planting
-    // grid and diagonals. (outline in UTM 17N metres)
+    // (the older block: north of the cross alley, west of the two long young
+    // rows on the east side; UTM 17N metres)
     { test: /folkert.*south|south.*folkert/i, name: "General Folkert South", design: [25, 50],
-      blocks: { epsg: 32617, ring: [[288222, 3440885.3], [288414.4, 3440885.3], [288414.4, 3441010], [288222, 3441010]],
-        inside: { name: "older block (north)", design: [25, 50] }, outside: { name: "younger block (south and the long east rows)", design: null } } },
+      area: { name: "the older tree block to the north", epsg: 32617, ring: [[288222, 3440885.3], [288414.4, 3440885.3], [288414.4, 3441010], [288222, 3441010]] } },
     { test: /harpe/i, name: "Harpe", design: [17.5, 35] },
     { test: /peters/i, name: "Peters", design: [20, 40] },
-    { test: /register/i, name: "Register", design: [20, 40] },
+    { test: /register/i, name: "Register", design: [20, 40], rows: ["north", 13] },
   ];
 
   function askAnalysis(info, dsmGiven) {
@@ -581,23 +577,19 @@
         else { $("an-design").value = "custom"; $("an-inrow").value = preset.design[0]; $("an-between").value = preset.design[1]; }
         $("an-rows-side").value = preset.rows ? preset.rows[0] : "";
         if (preset.rows) $("an-rows-count").value = preset.rows[1];
-        $("an-preset").textContent = `${preset.name}: planting design ${preset.design[0]} × ${preset.design[1]} ft${preset.blocks ? ` for the ${preset.blocks.inside.name}; the ${preset.blocks.outside.name} gets its own planting grid` : ""}, whole field (from the grower's notes). Change them here if needed.`;
+        $("an-preset").textContent = `${preset.name}: planting design ${preset.design[0]} × ${preset.design[1]} ft${preset.rows ? `, thinning the ${preset.rows[1]} rows on the ${preset.rows[0]} side` : preset.area ? `, thinning only ${preset.area.name}` : ", the whole field"} (from the grower's notes). Change them here if needed.`;
       } else {
         $("an-rows-side").value = "";
       }
-      // two planting blocks, in this image's metres (same coordinate system only)
-      let blocks = null;
-      if (preset && preset.blocks && info.geo && String(info.geo.crs).startsWith(`EPSG:${preset.blocks.epsg}`) && info.geo.origin) {
+      // the preset's area, in this image's metres (same coordinate system only)
+      let area = null;
+      if (preset && preset.area && info.geo && String(info.geo.crs).startsWith(`EPSG:${preset.area.epsg}`) && info.geo.origin) {
         const [ox, oy] = info.geo.origin;
-        const ring = preset.blocks.ring.map(([x, y]) => [x - ox, y - oy]);
-        blocks = [
-          { name: preset.blocks.inside.name, designFt: preset.blocks.inside.design, area: { name: preset.blocks.inside.name, ring } },
-          { name: preset.blocks.outside.name, designFt: preset.blocks.outside.design, area: { name: preset.blocks.outside.name, ring, exclude: true } },
-        ];
+        area = { name: preset.area.name, ring: preset.area.ring.map(([x, y]) => [x - ox, y - oy]) };
       }
-      $("an-area-row").hidden = !blocks;
-      $("an-area").checked = !!blocks;
-      $("an-area-name").textContent = blocks ? `two planting blocks, each with its own grid: the ${blocks[0].name} and the ${blocks[1].name}` : "";
+      $("an-area-row").hidden = !area;
+      $("an-area").checked = !!area;
+      $("an-area-name").textContent = area ? area.name : "";
       $("an-preset").hidden = !preset;
       showCustom();
       showRows();
@@ -640,7 +632,7 @@
             : design === "custom" ? (custom.every((v) => v > 0) ? custom : [20, 40])
             : design.split(",").map(Number),
           rows: side && rowCount > 0 ? { side, count: rowCount } : null,
-          blocks: blocks && $("an-area").checked ? blocks : null,
+          area: area && $("an-area").checked ? area : null,
           budget: Number($("an-detail").value) * 1e6,
           diagonalStyle: $("an-diagonals") ? $("an-diagonals").value : "auto",
           pixel: info.geo ? null : Number($("an-pixel").value) / 100,
@@ -835,7 +827,7 @@
     }
     let result;
     try {
-      const baseOpts = { designFt: choice.designFt, directionHintDeg: 114, chip, diagonalStyle: choice.diagonalStyle, rows: choice.rows };
+      const baseOpts = { designFt: choice.designFt, directionHintDeg: 114, chip, diagonalStyle: choice.diagonalStyle, rows: choice.rows, area: choice.area };
       if (choice.blocks) {
         // each planting block with its own grid, then one map
         const parts = [], names = [], failed = [];
