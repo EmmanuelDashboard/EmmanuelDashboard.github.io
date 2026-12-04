@@ -902,13 +902,70 @@
       const near = (p, p0) => p0 + (((p - p0) % 1) + 1.5) % 1 - 0.5;
       return [near(pu, info[0].phase), near(pv, info[1].phase)];
     };
-    const place = points.map(([x, y], i) => {
-      const [phU, phV] = phaseAt(x, y, i);
+    const placeBy = (phase) => points.map(([x, y], i) => {
+      const [phU, phV] = phase(x, y, i);
       const fu = ku[0] * x + ku[1] * y - phU, fv = kv[0] * x + kv[1] * y - phV;
       const p = Math.round(fu), q = Math.round(fv);
       return { p, q, du: fu - p, dv: fv - q };
     });
-    return { a: A, b: B, place, info, phaseAt: (x, y) => phaseAt(x, y) };
+    const placeField = placeBy(phaseAt);
+    // Every row is planted as its own straight line of equally spaced trees,
+    // from its own start point, so a whole row can sit a few feet along from
+    // its neighbours (Bennett: five rows 7-8 ft along). The offset of a row
+    // therefore comes from the crowns of THAT row (Gaussian over about five
+    // places along it, which also follows a slightly warped image along a
+    // long row); the offset of all crowns around is a light prior, which
+    // decides where a row has few crowns.
+    const SR = 5, W0 = 2;
+    const tAlong = points.map(([x, y]) => ku[0] * x + ku[1] * y);
+    const rowsOf = new Map();
+    placeField.forEach((pl, i) => {
+      if (Math.abs(pl.du) > 0.4 || Math.abs(pl.dv) > 0.3) return;
+      if (!rowsOf.has(pl.q)) rowsOf.set(pl.q, []);
+      rowsOf.get(pl.q).push(i);
+    });
+    for (const list of rowsOf.values()) list.sort((i, j) => tAlong[i] - tAlong[j]);
+    const near = (p, p0) => p0 + (((p - p0) % 1) + 1.5) % 1 - 0.5;
+    const rowPhaseAt = (x, y, self = -1) => {
+      const [pu0, pv0] = phaseAt(x, y, self);
+      const fv = kv[0] * x + kv[1] * y - pv0, q = Math.round(fv);
+      const list = rowsOf.get(q);
+      if (!list) return [pu0, pv0];
+      const t = ku[0] * x + ku[1] * y;
+      let lo = 0, hi = list.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (tAlong[list[m]] < t - 3 * SR) lo = m + 1; else hi = m; }
+      let cu = W0 * Math.cos(2 * Math.PI * pu0), su = W0 * Math.sin(2 * Math.PI * pu0);
+      let cv = W0 * Math.cos(2 * Math.PI * pv0), sv = W0 * Math.sin(2 * Math.PI * pv0);
+      for (let k = lo; k < list.length; k++) {
+        const j = list[k], dt = tAlong[j] - t;
+        if (dt > 3 * SR) break;
+        if (j === self) continue;
+        const wt = Math.exp(-dt * dt / (2 * SR * SR));
+        cu += wt * Math.cos(angU[j]); su += wt * Math.sin(angU[j]);
+        cv += wt * Math.cos(angV[j]); sv += wt * Math.sin(angV[j]);
+      }
+      const pu = near(Math.atan2(su, cu) / (2 * Math.PI), pu0);
+      // (across: at most a fifth of the row gap from the field's offset, and
+      // fading into it toward the alley, so the cut between rows stays midway)
+      let pv = Math.max(pv0 - 0.2, Math.min(pv0 + 0.2, near(Math.atan2(sv, cv) / (2 * Math.PI), pv0)));
+      const f = Math.min(1, Math.max(0, (Math.abs(fv - q) - 0.25) / 0.15));
+      pv = pv * (1 - f) + pv0 * f;
+      return [pu, pv];
+    };
+    const place = placeBy(rowPhaseAt);
+    // Each row's start point against the field grid (places), from all of
+    // its crowns: rows planted shifted along show here.
+    const rowShift = [];
+    for (const [q, list] of rowsOf) {
+      if (list.length < 6) continue;
+      let c = 0, s = 0;
+      for (const j of list) { c += Math.cos(angU[j]); s += Math.sin(angU[j]); }
+      if (Math.hypot(c, s) < 0.5 * list.length) continue;
+      rowShift.push({ q, trees: list.length, shift: near(Math.atan2(s, c) / (2 * Math.PI), info[0].phase) - info[0].phase });
+    }
+    info.rowShift = rowShift;
+    info.placesMovedByRows = place.reduce((n, pl, i) => n + (pl.p !== placeField[i].p || pl.q !== placeField[i].q ? 1 : 0), 0);
+    return { a: A, b: B, place, info, phaseAt: (x, y) => rowPhaseAt(x, y) };
   }
 
   function gridPositions(points, a, b, tolerance = 0.3) {
@@ -2071,6 +2128,19 @@
     if (small) {
       await step("Young trees on empty planting positions …");
       const I = inv2(a, b);
+      // A young tree's planting place comes from the planting grid of the
+      // field (row by row), as every other tree's, not from its nearest tree:
+      // that tree's crown may lean half a place, and the young tree would
+      // take the colour of the wrong place.
+      const youngPlace = (spot, o) => {
+        if (latticeInfo && phaseAt) {
+          const ph = phaseAt(spot[0], spot[1]);
+          return [I[0][0] * spot[0] + I[0][1] * spot[1] - ph[0], I[1][0] * spot[0] + I[1][1] * spot[1] - ph[1], 0.45];
+        }
+        if (!o || !o.pos) return null;
+        const ex = spot[0] - o.pt[0], ey = spot[1] - o.pt[1];
+        return [o.pos[0] + I[0][0] * ex + I[0][1] * ey, o.pos[1] + I[1][0] * ex + I[1][1] * ey, 0.35];
+      };
       const occupied = new Set();
       const rowRange = new Map();
       const refs = [];
@@ -2990,11 +3060,11 @@
             // its planting position when that is free and close, else off the grid
             let ps = null;
             const o = nearOwn(pu, 1)[0];
-            if (o && o.pos) {
-              const ex = pk.spot[0] - o.pt[0], ey = pk.spot[1] - o.pt[1];
-              const uu = o.pos[0] + I[0][0] * ex + I[0][1] * ey, vv = o.pos[1] + I[1][0] * ex + I[1][1] * ey;
+            const yp = youngPlace(pk.spot, o);
+            if (yp) {
+              const [uu, vv, tolU] = yp;
               const pp = Math.round(uu), qq = Math.round(vv);
-              if (Math.abs(uu - pp) <= 0.35 && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
+              if (Math.abs(uu - pp) <= tolU && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
             }
             if (ps) occ.add(siteOf(ps));
             const id = count + extra.length + 1;
@@ -3029,11 +3099,11 @@
             const pu = Uf(pk.spot);
             let ps = null;
             const o = nearOwn(pu, 1)[0];
-            if (o && o.pos) {
-              const ex = pk.spot[0] - o.pt[0], ey = pk.spot[1] - o.pt[1];
-              const uu = o.pos[0] + I[0][0] * ex + I[0][1] * ey, vv = o.pos[1] + I[1][0] * ex + I[1][1] * ey;
+            const yp = youngPlace(pk.spot, o);
+            if (yp) {
+              const [uu, vv, tolU] = yp;
               const pp = Math.round(uu), qq = Math.round(vv);
-              if (Math.abs(uu - pp) <= 0.35 && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
+              if (Math.abs(uu - pp) <= tolU && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
             }
             if (ps) occ.add(siteOf(ps));
             const id = count + extra.length + 1;
@@ -3070,11 +3140,11 @@
             const pu = Uf(pk.spot);
             let ps = null;
             const o = nearOwn(pu, 1)[0];
-            if (o && o.pos) {
-              const ex = pk.spot[0] - o.pt[0], ey = pk.spot[1] - o.pt[1];
-              const uu = o.pos[0] + I[0][0] * ex + I[0][1] * ey, vv = o.pos[1] + I[1][0] * ex + I[1][1] * ey;
+            const yp = youngPlace(pk.spot, o);
+            if (yp) {
+              const [uu, vv, tolU] = yp;
               const pp = Math.round(uu), qq = Math.round(vv);
-              if (Math.abs(uu - pp) <= 0.35 && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
+              if (Math.abs(uu - pp) <= tolU && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
             }
             if (ps) occ.add(siteOf(ps));
             const id = count + extra.length + 1;
@@ -3228,11 +3298,11 @@
             const pu = Uf(pk.spot);
             let ps = null;
             const o = nearOwn(pu, 1)[0];
-            if (o && o.pos) {
-              const ex = pk.spot[0] - o.pt[0], ey = pk.spot[1] - o.pt[1];
-              const uu = o.pos[0] + I[0][0] * ex + I[0][1] * ey, vv = o.pos[1] + I[1][0] * ex + I[1][1] * ey;
+            const yp = youngPlace(pk.spot, o);
+            if (yp) {
+              const [uu, vv, tolU] = yp;
               const pp = Math.round(uu), qq = Math.round(vv);
-              if (Math.abs(uu - pp) <= 0.35 && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
+              if (Math.abs(uu - pp) <= tolU && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
             }
             if (ps) occ.add(siteOf(ps));
             const id = count + extra.length + 1;
@@ -3335,7 +3405,10 @@
           for (const u of pix) { const v = chm[u]; if (Number.isFinite(v) && v > mx) mx = v; }
           return mx >= 0.4 && mx <= 4;
         };
-        if (fr.length >= 10 && percentile(fr, 50) >= 0.6) {
+        // (only where the strips are clearly bare: in weedy strips (Register,
+        // Harpe South: about 0.6) real young trees have weeds around them
+        // too, and the test would take them out)
+        if (fr.length >= 10 && percentile(fr, 50) >= 0.8) {
           youngStrip.applied = true;
           for (const [l, f] of bareOf) {
             if (f >= 0.4 || extra[l - count - 1].dark || standsUp(ownPix.get(l))) continue;
@@ -3962,12 +4035,15 @@
     // trees and through the places of missing trees, from field edge to field
     // edge. The places come from the planting grid fitted over the whole
     // field, so the lines are parallel, evenly spaced and never cross.
-    // (opts.lineStyle: "lanes" for the older wavy lanes)
-    // (opts.lineStyle "crowns": through the middle of every own crown, a
-    // gentle wave; "straight", the default: along the planting places)
-    const crownWave = opts.lineStyle === "crowns";
-    const straightLines = latticeMode && ((opts.lineStyle ?? "straight") === "straight" || crownWave) && !!phaseAt;
+    // (opts.lineStyle "centre", the default: a smooth wavy line through the
+    // centre of every own crown, as the growers asked; "straight": straight
+    // along the planting places over the middle of every crown, bending only
+    // where it must; "crowns" is the same as "centre"; "lanes": older lanes)
+    const lineStyle = opts.lineStyle ?? "centre";
+    const crownWave = lineStyle === "centre" || lineStyle === "crowns";
+    const straightLines = latticeMode && (lineStyle === "straight" || crownWave) && !!phaseAt;
     const lanes = straightLines || (opts.lineMode || "lanes") === "lanes";
+    let bentToCanopy = 0, straightened = 0;
     if (straightLines) {
       // the rows of the whole field, also those left out of the analysis
       // (one more on each side: the field edge may lie beyond the outer rows)
@@ -3984,81 +4060,222 @@
       // the crown off the grid that belongs to a place (no tree placed there)
       const offAt = new Map();
       for (const [t, [pp, qq]] of offPos) if (aliveAll[t]) offAt.set(pp + "," + qq, t);
+      // how deep every crown pixel lies inside its own crown (metres to the
+      // crown's edge): the line runs over the body of the canopy, not its rim
+      const innerM = (() => {
+        const inner = new Uint8Array(n);
+        for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+          const i = y * w + x, l = labels[i];
+          if (l && labels[i - 1] === l && labels[i + 1] === l && labels[i - w] === l && labels[i + w] === l) inner[i] = 1;
+        }
+        return edt(inner, w, h);
+      })();
+      const depthAtUV = (u, v, L) => {
+        const [x, y] = toXY(u, v);
+        const c = Math.floor(x / pixel), r = h - 1 - Math.floor(y / pixel);
+        if (c < 0 || r < 0 || c >= w || r >= h || labels[r * w + c] !== L) return -1;
+        return innerM[r * w + c] * pixel;
+      };
+      // the core of a tree's crown in its own cell of the diagonal: its
+      // deepest point within 0.45 of a step (along the row) of the diagonal
+      // through its planting place (slope sl) and 0.4 of a row across. The
+      // cells of neighbouring diagonals never overlap, so lines kept inside
+      // their cells can never meet.
+      const coreNear = (t, su, sv, sl) => {
+        const L = t + 1, du = 0.45 * inRow, dvv = 0.4 * rowSpacing;
+        let best = null;
+        for (let v = sv - dvv; v <= sv + dvv; v += pixel) {
+          const c0 = su + sl * (v - sv);
+          for (let u = c0 - du; u <= c0 + du; u += pixel) {
+            const dd = depthAtUV(u, v, L);
+            if (dd > 0 && (!best || dd > best.d)) best = { u, v, d: dd };
+          }
+        }
+        return best;
+      };
+      // The shortest path through gates G (each {v, lo, hi}, v increasing),
+      // from the first gate to the last at offset 0 (clamped into them): a
+      // string pulled taut. Returns its corners [v, offset].
+      const tautString = (G) => {
+        const m = G.length, at0 = (g) => Math.min(g.hi, Math.max(g.lo, 0));
+        const out = [[G[0].v, at0(G[0]), 0]];
+        if (m === 1) return out;
+        const end = [G[m - 1].v, at0(G[m - 1]), m - 1];
+        let pv = out[0][0], pw = out[0][1], i = 1;
+        for (let guard = 0; guard < 4 * m + 4; guard++) {
+          let sMin = -Infinity, sMax = Infinity, jMin = -1, jMax = -1, bend = null;
+          for (let k = i; k < m; k++) {
+            const dv = Math.max(1e-6, G[k].v - pv);
+            if (k === m - 1) {
+              const s = (end[1] - pw) / dv;
+              if (s > sMax) bend = [jMax, G[jMax].hi];
+              else if (s < sMin) bend = [jMin, G[jMin].lo];
+              break;
+            }
+            const lo = (G[k].lo - pw) / dv, hi = (G[k].hi - pw) / dv;
+            if (lo > sMax) { bend = [jMax, G[jMax].hi]; break; }
+            if (hi < sMin) { bend = [jMin, G[jMin].lo]; break; }
+            if (hi < sMax) { sMax = hi; jMax = k; }
+            if (lo > sMin) { sMin = lo; jMin = k; }
+          }
+          if (!bend) { out.push(end); return out; }
+          pv = G[bend[0]].v; pw = bend[1];
+          out.push([pv, pw, bend[0]]);
+          i = bend[0] + 1;
+          if (i >= m) return out;
+        }
+        out.push(end);
+        return out;
+      };
+      // a polyline [u, v, margin] drawn every `step` m, its corners slightly
+      // rounded: at most 2 m each side, and the rounding moves the corner by
+      // at most half its margin (so a line bent onto a small crown stays on it)
+      const roundedLine = (P, step) => {
+        const out = [P[0]];
+        const seg = (a, b2) => {
+          const L2 = Math.hypot(b2[0] - a[0], b2[1] - a[1]), k2 = Math.max(1, Math.ceil(L2 / step));
+          for (let s = 1; s <= k2; s++) out.push([a[0] + (b2[0] - a[0]) * s / k2, a[1] + (b2[1] - a[1]) * s / k2]);
+        };
+        let cur = P[0];
+        for (let k = 1; k < P.length; k++) {
+          const V0 = P[k];
+          if (k === P.length - 1) { seg(cur, V0); break; }
+          const pr = P[k - 1], nx = P[k + 1];
+          const lin = Math.hypot(V0[0] - pr[0], V0[1] - pr[1]), lout = Math.hypot(nx[0] - V0[0], nx[1] - V0[1]);
+          const ang = Math.acos(Math.max(-1, Math.min(1, ((V0[0] - pr[0]) * (nx[0] - V0[0]) + (V0[1] - pr[1]) * (nx[1] - V0[1])) / Math.max(1e-9, lin * lout))));
+          const mg = Number.isFinite(V0[2]) ? V0[2] : Infinity;
+          const r = Math.min(2.0, 0.4 * lin, 0.4 * lout, ang > 1e-6 ? 2 * mg / ang : 2.0);
+          if (!(r > 0.05)) { seg(cur, V0); cur = V0; continue; }
+          const pin = [V0[0] - (V0[0] - pr[0]) * r / lin, V0[1] - (V0[1] - pr[1]) * r / lin];
+          const pout = [V0[0] + (nx[0] - V0[0]) * r / lout, V0[1] + (nx[1] - V0[1]) * r / lout];
+          seg(cur, pin);
+          const kb = Math.max(2, Math.ceil(2 * r / step));
+          for (let s = 1; s <= kb; s++) {
+            const t = s / kb, a1 = (1 - t) * (1 - t), b1 = 2 * t * (1 - t), c1 = t * t;
+            out.push([a1 * pin[0] + b1 * V0[0] + c1 * pout[0], a1 * pin[1] + b1 * V0[1] + c1 * pout[1]]);
+          }
+          cur = pout;
+        }
+        return out;
+      };
       for (const num of numsS) {
         const k = first - (num - 1) * sign;
         const ks = [], spots = [];
         for (let r = rLo; r <= rHi; r++) {
           const p = (k + r * stepDir[0]) * stepDir[1];
           const xy = spotOnGrid(p, r);
-          if (!xy || !lineFieldAt(xy[0], xy[1])) continue;
-          const su = U(xy), sv = V(xy);
-          spots.push({ u: su, v: sv });
+          if (!xy) continue;
           // over the top of its own tree (the middle of the crown); where the
           // tree is missing, through its planting place
           let t = siteT.get(p + "," + r);
           if (t === undefined || !aliveAll[t]) t = offAt.get(p + "," + r);
-          const own = t !== undefined && Math.abs(U(mids[t]) - su) <= 0.45 * inRow && Math.abs(V(mids[t]) - sv) <= 0.35 * rowSpacing;
-          if (own && crownWave) ks.push({ u: U(mids[t]), v: V(mids[t]), tree: true });
-          else ks.push({ u: su, v: sv, tree: false, t: own ? t : undefined });
+          if (t !== undefined && !aliveAll[t]) t = undefined;
+          // (a place outside the image is passed by, unless its own tree
+          // stands in the image beside it, at the field edge)
+          if (!lineFieldAt(xy[0], xy[1]) && t === undefined) continue;
+          const su = U(xy), sv = V(xy);
+          spots.push({ u: su, v: sv });
+          ks.push({ u: su, v: sv, su, sv, t });
         }
         if (!ks.length) continue;
         ks.sort((p, q) => p.v - q.v);
-        if (!crownWave) {
-          // Straight along the planting places. Only where that straight line
-          // would miss its own tree (a crown grown off to one side) does it
-          // bend, just enough to run over that crown (0.4 m inside its edge),
-          // so every tree of the diagonal is on its line.
-          for (let i = 0; i < ks.length; i++) {
-            const kk = ks[i];
-            if (kk.t === undefined) continue;
-            const L = kk.t + 1;
-            const a0 = ks[Math.max(0, i - 1)], a1 = ks[Math.min(ks.length - 1, i + 1)];
-            const sl = a1.v > a0.v ? (a1.u - a0.u) / (a1.v - a0.v) : slope;
-            let hit = false;
-            for (let dv = -0.45 * rowSpacing; dv <= 0.45 * rowSpacing && !hit; dv += 0.25) {
-              const [x, y] = toXY(kk.u + sl * dv, kk.v + dv);
-              if (labelAt(x, y) === L) hit = true;
-            }
-            if (hit) continue;
-            const cu = U(mids[kk.t]), cv = V(mids[kk.t]);
-            let lo = cu, hi = cu;
-            for (let s = pixel / 2; s < inRow; s += pixel / 2) { const [x, y] = toXY(cu - s, cv); if (labelAt(x, y) !== L) break; lo = cu - s; }
-            for (let s = pixel / 2; s < inRow; s += pixel / 2) { const [x, y] = toXY(cu + s, cv); if (labelAt(x, y) !== L) break; hi = cu + s; }
-            const inset = Math.min(0.4, (hi - lo) / 2);
-            ks[i] = { u: Math.min(hi - inset, Math.max(lo + inset, kk.u + sl * (cv - kk.v))), v: cv, tree: true };
-          }
-        }
-        for (let q = 1; q < ks.length; q++) ks[q].v = Math.max(ks[q].v, ks[q - 1].v + 0.5);
         spots.sort((p, q) => p.v - q.v);
-        const f = ks[0], l = ks[ks.length - 1];
-        // straight on past the outer places to the edge of the field, along
-        // the diagonal (its direction from the planting places)
-        const sB = spots.length > 1 && spots[1].v > spots[0].v ? (spots[1].u - spots[0].u) / (spots[1].v - spots[0].v) : slope;
-        const n2 = spots.length;
-        const sE = n2 > 1 && spots[n2 - 1].v > spots[n2 - 2].v ? (spots[n2 - 1].u - spots[n2 - 2].u) / (spots[n2 - 1].v - spots[n2 - 2].v) : slope;
-        const lenB = edgeLen(f.u, f.v, -1, sB), lenE = edgeLen(l.u, l.v, 1, sE);
-        const line = [];
-        for (let s = Math.ceil(lenB / 0.25); s > 0; s--) { const d = s * 0.25; line.push([f.u - sB * d, f.v - d]); }
-        line.push([f.u, f.v]);
-        // a smooth curve from tree to tree (cubic through the tops: a gentle
-        // wave around the straight diagonal, no corners)
-        const tan = ks.map((kk, i) => {
-          if (ks.length < 2) return sB;
-          if (i === 0) return sB;
-          if (i === ks.length - 1) return sE;
-          return (ks[i + 1].u - ks[i - 1].u) / (ks[i + 1].v - ks[i - 1].v);
-        });
-        for (let q = 0; q + 1 < ks.length; q++) {
-          const a0 = ks[q], a1 = ks[q + 1], dv = a1.v - a0.v, steps = Math.max(1, Math.ceil(dv / 0.25));
-          for (let s = 1; s <= steps; s++) {
-            const t = s / steps, t2 = t * t, t3 = t2 * t;
-            const u = (2 * t3 - 3 * t2 + 1) * a0.u + (t3 - 2 * t2 + t) * dv * tan[q] + (-2 * t3 + 3 * t2) * a1.u + (t3 - t2) * dv * tan[q + 1];
-            line.push([u, a0.v + dv * t]);
+        // the straight line through this diagonal's planting places
+        let A0, B0 = slope;
+        if (spots.length >= 2) {
+          const mv = spots.reduce((s2, p) => s2 + p.v, 0) / spots.length, mu = spots.reduce((s2, p) => s2 + p.u, 0) / spots.length;
+          let sxy = 0, sxx = 0;
+          for (const p of spots) { sxy += (p.v - mv) * (p.u - mu); sxx += (p.v - mv) ** 2; }
+          if (sxx > 0) B0 = sxy / sxx;
+          A0 = mu - B0 * mv;
+        } else A0 = spots[0].u - B0 * spots[0].v;
+        const ref = (v) => A0 + B0 * v;
+        if (crownWave) {
+          // Through the CENTRE of every own crown, as a smooth wavy line: the
+          // centre is the core of the crown in the tree's own cell of the
+          // diagonal (its deepest point: the middle of the canopy, also for a
+          // crown of odd shape); where the tree is missing, its planting
+          // place (the diagonal goes on through it). Between two rows the
+          // curve keeps inside the strip of its cells (else that stretch is
+          // drawn straight from centre to centre), and the cells of
+          // neighbouring diagonals never overlap: the lines never meet.
+          const K = ks.map((kk) => {
+            const core = kk.t === undefined ? null : coreNear(kk.t, kk.su, kk.sv, B0);
+            return core ? { u: core.u, v: core.v } : { u: kk.su, v: kk.sv };
+          }).sort((p, q) => p.v - q.v);
+          for (let q = 1; q < K.length; q++) K[q].v = Math.max(K[q].v, K[q - 1].v + 0.5);
+          const centreAt = (v) => {
+            const m = spots.length - 1;
+            if (v <= spots[0].v) return spots[0].u + B0 * (v - spots[0].v);
+            if (v >= spots[m].v) return spots[m].u + B0 * (v - spots[m].v);
+            let q = 0;
+            while (q < m - 1 && spots[q + 1].v < v) q++;
+            const s0 = spots[q], s1 = spots[q + 1];
+            return s0.u + (s1.u - s0.u) * (v - s0.v) / Math.max(1e-6, s1.v - s0.v);
+          };
+          const tan = K.map((kk, i) => (K.length < 2 || i === 0 || i === K.length - 1 ? B0 : (K[i + 1].u - K[i - 1].u) / (K[i + 1].v - K[i - 1].v)));
+          const f = K[0], l = K[K.length - 1];
+          const lenB = edgeLen(f.u, f.v, -1, B0), lenE = edgeLen(l.u, l.v, 1, B0);
+          const line = [];
+          for (let s = Math.ceil(lenB / 0.25); s > 0; s--) { const d = s * 0.25; line.push([f.u - B0 * d, f.v - d]); }
+          line.push([f.u, f.v]);
+          for (let q = 0; q + 1 < K.length; q++) {
+            const a0 = K[q], a1 = K[q + 1], dv = a1.v - a0.v, steps = Math.max(1, Math.ceil(dv / 0.25));
+            const seg = [];
+            let inside = true;
+            for (let s = 1; s <= steps; s++) {
+              const t = s / steps, t2 = t * t, t3 = t2 * t;
+              const u = (2 * t3 - 3 * t2 + 1) * a0.u + (t3 - 2 * t2 + t) * dv * tan[q] + (-2 * t3 + 3 * t2) * a1.u + (t3 - t2) * dv * tan[q + 1];
+              const v = a0.v + dv * t;
+              if (Math.abs(u - centreAt(v)) > 0.47 * inRow) inside = false;
+              seg.push([u, v]);
+            }
+            if (!inside) {
+              straightened++;
+              seg.length = 0;
+              for (let s = 1; s <= steps; s++) { const t = s / steps; seg.push([a0.u + (a1.u - a0.u) * t, a0.v + dv * t]); }
+            }
+            for (const pt of seg) line.push(pt);
           }
+          for (let s = 1; s <= Math.ceil(lenE / 0.25); s++) { const d = s * 0.25; line.push([l.u + B0 * d, l.v + d]); }
+          line.knots = [];
+          uvLines.set(num, line);
+          continue;
         }
-        for (let s = 1; s <= Math.ceil(lenE / 0.25); s++) { const d = s * 0.25; line.push([l.u + sE * d, l.v + d]); }
-        line.knots = [];
-        uvLines.set(num, line);
+        {
+          // Straight along the planting places, over the real canopy of every
+          // own tree: a string pulled taut through one gate in every row.
+          // For a tree the gate is the inner half of its crown (on top of its
+          // canopy) on the cross line through the crown's core (its deepest
+          // point in the tree's cell), never more than 0.45 of a step from
+          // the diagonal through its planting place (so neighbouring lines
+          // cannot meet). For a missing tree the
+          // gate is its planting place (within 0.2 of a step): the diagonal
+          // goes on through it. Where one straight line passes all the gates,
+          // the diagonal is that straight line; elsewhere it bends only where
+          // it must, and only as much as it must.
+          const gates = ks.map((kk) => {
+            const core = kk.t === undefined ? null : coreNear(kk.t, kk.su, kk.sv, B0);
+            if (!core) return { v: kk.sv, lo: kk.su - 0.2 * inRow - ref(kk.sv), hi: kk.su + 0.2 * inRow - ref(kk.sv), m: 0.2 * inRow };
+            // (through the middle of the crown: at least 70 % of the way from
+            // its edge to its core)
+            const L = kk.t + 1, need = (opts.canopyMiddle ?? 0.7) * core.d;
+            const cc = kk.su + B0 * (core.v - kk.sv), lim0 = cc - 0.45 * inRow, lim1 = cc + 0.45 * inRow;
+            let lo = core.u, hi = core.u;
+            for (let u = core.u - pixel / 2; u >= lim0; u -= pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; lo = u; }
+            for (let u = core.u + pixel / 2; u <= lim1; u += pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; hi = u; }
+            return { v: core.v, lo: lo - ref(core.v), hi: hi - ref(core.v), m: 0.3 * core.d };
+          }).sort((p, q) => p.v - q.v);
+          for (let q = 1; q < gates.length; q++) gates[q].v = Math.max(gates[q].v, gates[q - 1].v + 0.5);
+          const path = tautString(gates).map(([v, dw, gi]) => [ref(v) + dw, v, gates[gi].m]);
+          bentToCanopy += Math.max(0, path.length - 2);
+          const f = path[0], l = path[path.length - 1];
+          // straight on past the outer places to the edge of the field
+          const lenB = edgeLen(f[0], f[1], -1, B0), lenE = edgeLen(l[0], l[1], 1, B0);
+          const line = roundedLine([[f[0] - B0 * lenB, f[1] - lenB], ...path, [l[0] + B0 * lenE, l[1] + lenE]], 0.25);
+          line.knots = [];
+          uvLines.set(num, line);
+        }
       }
     } else if (lanes) {
       // Lines as lanes: in every planted row each line goes through the
@@ -4849,6 +5066,63 @@
         }
       }
     }
+    // Check (equal spacing, as planted): in every row the trees the same
+    // distance apart (a straight line fitted along the row), the rows the
+    // same distance apart, and which rows were planted shifted along from
+    // their neighbours (their places follow their own trees).
+    let plantingCheck = null;
+    if (latticeInfo) {
+      const ah = [a[0] / inRow, a[1] / inRow], ac = [-ah[1], ah[0]];
+      const rowsM = new Map();
+      for (let t = 0; t < total; t++) {
+        if (!aliveAll[t] || !pos[t] || young[t] || inferred[t]) continue;
+        const m = mids[t];
+        if (!rowsM.has(pos[t][1])) rowsM.set(pos[t][1], []);
+        rowsM.get(pos[t][1]).push([pos[t][0], m[0] * ah[0] + m[1] * ah[1], m[0] * ac[0] + m[1] * ac[1]]);
+      }
+      // straight line y = c0 + c1 x, robust to a few leaning crowns
+      const fitLine = (X, Y) => {
+        const wt = X.map(() => 1);
+        let c0 = 0, c1 = 0;
+        for (let it = 0; it < 6; it++) {
+          let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+          X.forEach((x, k) => { const ww = wt[k]; sw += ww; sx += ww * x; sy += ww * Y[k]; sxx += ww * x * x; sxy += ww * x * Y[k]; });
+          const den = sw * sxx - sx * sx;
+          if (!den) break;
+          c1 = (sw * sxy - sx * sy) / den; c0 = (sy - c1 * sx) / sw;
+          const e = X.map((x, k) => Math.abs(Y[k] - c0 - c1 * x));
+          const kk = Math.max(0.4, 1.5 * percentile(e, 50));
+          e.forEach((v, k) => { wt[k] = v <= kk ? 1 : kk / v; });
+        }
+        return [c0, c1, X.map((x, k) => Y[k] - c0 - c1 * x)];
+      };
+      const spac = [], wob = [], acrossAt = [];
+      for (const [q, L] of rowsM) {
+        if (L.length < 6) continue;
+        spac.push(Math.abs(fitLine(L.map((r) => r[0]), L.map((r) => r[1]))[1]));
+        const res = fitLine(L.map((r) => r[1]), L.map((r) => r[2]))[2];
+        wob.push(Math.sqrt(res.reduce((s, v) => s + v * v, 0) / res.length));
+        acrossAt.push([q, percentile(L.map((r) => r[2]), 50)]);
+      }
+      acrossAt.sort((x, y) => x[0] - y[0]);
+      const gaps = [];
+      for (let k = 1; k < acrossAt.length; k++) gaps.push(Math.abs(acrossAt[k][1] - acrossAt[k - 1][1]) / (acrossAt[k][0] - acrossAt[k - 1][0]));
+      const ft = (m) => Math.round((m / 0.3048) * 100) / 100;
+      const stats = (v) => (v.length ? { median: ft(percentile(v, 50)), min: ft(Math.min(...v)), max: ft(Math.max(...v)) } : null);
+      const rs = latticeInfo.rowShift || [];
+      const medShift = percentile(rs.map((r) => r.shift), 50) || 0;
+      const minJ0 = Math.min(...pos.filter(Boolean).map((p) => p[1]));
+      plantingCheck = {
+        rows_checked: spac.length,
+        in_row_ft: stats(spac),
+        row_gap_ft: stats(gaps),
+        row_wobble_m: wob.length ? percentile(wob, 50) : null,
+        rows_shifted_along: rs.filter((r) => Math.abs(r.shift - medShift) >= 0.25)
+          .map((r) => ({ row: r.q - minJ0 + 1, trees: r.trees, shift_ft: ft((r.shift - medShift) * inRow) }))
+          .sort((x, y) => x.row - y.row),
+        places_set_by_own_row: latticeInfo.placesMovedByRows || 0,
+      };
+    }
     let crossedOwn = 0, onGrid = 0;
     for (let t = 0; t < total; t++) {
       if (!aliveAll[t] || !pos[t]) continue;
@@ -4952,11 +5226,14 @@
         grid_pairs_checked: slipPairs,
         grid_position_slips: slips,
         design_ft: design,
-        line_style: straightLines ? (crownWave ? "crowns" : "straight") : "lanes",
+        line_style: straightLines ? (crownWave ? "centre" : "straight") : "lanes",
+        line_bends_to_reach_canopy: bentToCanopy,
+        line_stretches_straightened_to_keep_apart: straightened,
         crown_pixels_reassigned_by_planting_place: regrown,
         area_analysed: areaUsed,
         rows_analysed: rowsKept,
         lattice_fit: latticeInfo,
+        planting_check: plantingCheck,
         // earlier thinning: the family (EVEN / ODD) it took out, which the
         // new thinning continues
         established_thinning: established && {
@@ -4986,6 +5263,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-04c",
+    VERSION: "2026-12-04d",
   };
 })();

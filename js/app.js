@@ -635,7 +635,7 @@
           area: area && $("an-area").checked ? area : null,
           budget: Number($("an-detail").value) * 1e6,
           diagonalStyle: $("an-diagonals") ? $("an-diagonals").value : "auto",
-          lineStyle: $("an-lines") ? $("an-lines").value : "straight",
+          lineStyle: $("an-lines") ? $("an-lines").value : "centre",
           pixel: info.geo ? null : Number($("an-pixel").value) / 100,
           dsm: dsmFile,
         });
@@ -1642,6 +1642,20 @@
     if (Number.isFinite(ds.grid_position_slips) && ds.grid_pairs_checked) {
       const ok = ds.grid_position_slips <= 0.06 * ds.grid_pairs_checked;
       items.push([ok ? true : null, `Planting grid: ${fmtInt(ds.grid_pairs_checked - ds.grid_position_slips)} of ${fmtInt(ds.grid_pairs_checked)} crowns are centred on their own planting place${ds.grid_position_slips ? ` (${fmtInt(ds.grid_position_slips)} large or merged crowns lean onto the next place)` : ""}.`, ""]);
+    }
+    // equal spacing, measured on the trees: the whole-field grid, the spacing
+    // fitted row by row, and rows planted shifted along from their neighbours
+    const pc = ds.planting_check;
+    if (pc && pc.in_row_ft && ds.in_row_spacing_m && ds.row_spacing_m) {
+      const dft = Array.isArray(ds.design_ft) ? ds.design_ft : null;
+      const inFt = ds.in_row_spacing_m * FT_PER_M, gapFt = ds.row_spacing_m * FT_PER_M;
+      const equal = !dft || (Math.abs(inFt - dft[0]) <= 0.03 * dft[0] && Math.abs(gapFt - dft[1]) <= 0.03 * dft[1]);
+      const sh = pc.rows_shifted_along || [];
+      const rowList = (v) => (v.length > 1 ? `${v.slice(0, -1).join(", ")} and ${v[v.length - 1]}` : String(v[0]));
+      const shTxt = sh.length
+        ? ` Row${sh.length === 1 ? "" : "s"} ${rowList(sh.map((r) => r.row))} ${sh.length === 1 ? "was" : "were"} planted ${fmt1(Math.min(...sh.map((r) => Math.abs(r.shift_ft))))}${sh.length > 1 ? `–${fmt1(Math.max(...sh.map((r) => Math.abs(r.shift_ft))))}` : ""} ft along from the neighbouring rows (the whole row, same spacing): their planting places follow their own trees.`
+        : " Every row lines up with its neighbours: the trees stand straight across the rows.";
+      items.push([equal ? true : null, `Equal spacing (as planted): trees ${fmt1(inFt)} ft apart in the row, rows ${fmt1(gapFt)} ft apart${dft ? ` (design ${dft[0]} × ${dft[1]} ft)` : ""}; row by row ${fmt1(pc.in_row_ft.min)}–${fmt1(pc.in_row_ft.max)} ft in ${fmtInt(pc.rows_checked)} rows.${shTxt}`, ""]);
     }
     const et = ds.established_thinning;
     if (et && et.family) items.push([true, `Earlier thinning found${et.rows ? ` in ${et.rows} neighbouring rows` : ""}: ${Math.round(100 * et.share)} % of the empty planting places${et.rows ? " there" : ""} are on the ${et.family} diagonals, so this plan goes on with it (removes ${et.family}).`, ""]);
