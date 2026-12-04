@@ -965,7 +965,7 @@
     }
     info.rowShift = rowShift;
     info.placesMovedByRows = place.reduce((n, pl, i) => n + (pl.p !== placeField[i].p || pl.q !== placeField[i].q ? 1 : 0), 0);
-    return { a: A, b: B, place, info, phaseAt: (x, y) => rowPhaseAt(x, y) };
+    return { a: A, b: B, place, placeField, info, phaseAt: (x, y) => rowPhaseAt(x, y) };
   }
 
   function gridPositions(points, a, b, tolerance = 0.3) {
@@ -1715,7 +1715,10 @@
       gridIdx.forEach((t, k) => {
         const pl = L.place[k];
         if (Math.abs(pl.du) <= 0.4 && Math.abs(pl.dv) <= 0.3) pos[t] = [pl.p, pl.q];
-        fitMs.push(Math.hypot(pl.du * a[0] + pl.dv * b[0], pl.du * a[1] + pl.dv * b[1]));
+        // (how exactly the trees stand on the field's grid: sets the search
+        // radius for young trees, as it always has)
+        const pf = L.placeField[k];
+        fitMs.push(Math.hypot(pf.du * a[0] + pf.dv * b[0], pf.du * a[1] + pf.dv * b[1]));
       });
     } else {
       const gp = gridPositions(gridPts, a, b);
@@ -3052,7 +3055,9 @@
           // (the weed check along the alleys: every second alley, counted twice)
           if (walkNo % 2) rowWalk.inAlleys += 2 * walk(list, 0.5 * rowSp, null);
         }
-        rowWalk.counted = rowWalk.onRows >= 3 && rowWalk.inAlleys <= 0.15 * rowWalk.onRows + 1;
+        // (a third of the rate on the rows: one weed more or less in the
+        // alleys must not decide; weedy fields find many times more there)
+        rowWalk.counted = rowWalk.onRows >= 3 && rowWalk.inAlleys <= 0.35 * rowWalk.onRows + 1;
         for (const { pk, nearOwn } of rowWalk.counted ? cands : []) {
           const pu = Uf(pk.spot);
           {
@@ -3405,13 +3410,15 @@
           for (const u of pix) { const v = chm[u]; if (Number.isFinite(v) && v > mx) mx = v; }
           return mx >= 0.4 && mx <= 4;
         };
-        // (only where the strips are clearly bare: in weedy strips (Register,
-        // Harpe South: about 0.6) real young trees have weeds around them
-        // too, and the test would take them out)
-        if (fr.length >= 10 && percentile(fr, 50) >= 0.8) {
+        // (in weedy strips (Register, Harpe South: about 0.6 bare) real young
+        // trees have weeds around them too: there only a small one, under
+        // 2 m², is taken for a tuft of grass)
+        const weedy = fr.length && percentile(fr, 50) < 0.8;
+        if (fr.length >= 10 && percentile(fr, 50) >= 0.6) {
           youngStrip.applied = true;
           for (const [l, f] of bareOf) {
             if (f >= 0.4 || extra[l - count - 1].dark || standsUp(ownPix.get(l))) continue;
+            if (weedy && ownPix.get(l).length * area >= 2.0) continue;
             for (const u of ownPix.get(l)) { labels[u] = 0; mask[u] = 0; }
             extra[l - count - 1].drop = true;
             youngStrip.removed++;
@@ -5263,6 +5270,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-04d",
+    VERSION: "2026-12-04e",
   };
 })();
