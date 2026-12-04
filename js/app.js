@@ -635,6 +635,7 @@
           area: area && $("an-area").checked ? area : null,
           budget: Number($("an-detail").value) * 1e6,
           diagonalStyle: $("an-diagonals") ? $("an-diagonals").value : "auto",
+          lineStyle: $("an-lines") ? $("an-lines").value : "straight",
           pixel: info.geo ? null : Number($("an-pixel").value) / 100,
           dsm: dsmFile,
         });
@@ -827,7 +828,7 @@
     }
     let result;
     try {
-      const baseOpts = { designFt: choice.designFt, directionHintDeg: 114, chip, diagonalStyle: choice.diagonalStyle, rows: choice.rows, area: choice.area };
+      const baseOpts = { designFt: choice.designFt, directionHintDeg: 114, chip, diagonalStyle: choice.diagonalStyle, lineStyle: choice.lineStyle, rows: choice.rows, area: choice.area };
       if (choice.blocks) {
         // each planting block with its own grid, then one map
         const parts = [], names = [], failed = [];

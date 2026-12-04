@@ -3357,6 +3357,74 @@
     const inferred = new Uint8Array(total), young = new Uint8Array(total);
     for (let t = count; t < total; t++) { if (extra[t - count].young) young[t] = 1; else inferred[t] = 1; }
 
+    // Crowns from the planting grid (dense rows, touching crowns): every
+    // planting place with a tree gets ONE seed, at its tree top (the highest
+    // canopy within a quarter step of the place), and the canopy of these
+    // trees is shared out from the seeds along the height valleys between
+    // them (watershed); no crown reaches further than 1.5 steps along its row
+    // or 0.75 of a row across from its own place. So two touching trees are
+    // never one crown (one colour), and a place without a tree gets no seed:
+    // its canopy stays with the trees around it (a big tree is never cut into
+    // two colours). Young trees and crowns off the grid keep their outlines.
+    let regrown = 0;
+    // (tested 2026-12-04: lower trees beside big ones lost their crowns, so
+    // it is OFF unless opts.placeCrowns is true)
+    if (opts.alternateRows !== true && latticeInfo && phaseAt && opts.placeCrowns === true) {
+      const placeXY = (p, q) => {
+        let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+        for (let it = 0; it < 2; it++) { const uu = p + ph[0], vv = q + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+        return xy;
+      };
+      const big = new Uint8Array(total);
+      for (let t = 0; t < total; t++) big[t] = aliveAll[t] && !young[t] && pos[t] ? 1 : 0;
+      const seeds = new Int32Array(n), seeded = new Uint8Array(total);
+      const rS = Math.max(1, Math.round((0.25 * inRow) / pixel));
+      for (let t = 0; t < total; t++) {
+        if (!big[t]) continue;
+        const [x, y] = placeXY(pos[t][0], pos[t][1]);
+        const c0 = Math.floor(x / pixel), r0 = h - 1 - Math.floor(y / pixel);
+        let best = -1;
+        for (let dy = -rS; dy <= rS; dy++) for (let dx = -rS; dx <= rS; dx++) {
+          if (dx * dx + dy * dy > rS * rS) continue;
+          const yy = r0 + dy, xx = c0 + dx;
+          if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue;
+          const i = yy * w + xx, l = labels[i];
+          if (!l || !big[l - 1] || seeds[i]) continue;
+          if (best < 0 || score[i] > score[best]) best = i;
+        }
+        // (no canopy at its place: the crown keeps its own outline)
+        if (best < 0) continue;
+        seeds[best] = t + 1;
+        seeded[t] = 1;
+      }
+      const region = new Uint8Array(n);
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l && seeded[l - 1]) region[i] = 1; }
+      const grown = watershed(score, seeds, region, w, h);
+      const Ip = inv2(a, b);
+      const fuv = (x, y) => {
+        const ph = phaseAt(x, y);
+        return [Ip[0][0] * x + Ip[0][1] * y - ph[0], Ip[1][0] * x + Ip[1][1] * y - ph[1]];
+      };
+      // (the phase varies slowly: looked up once per 8 x 8 pixel block)
+      const blk = 8, bw = Math.ceil(w / blk), phB = new Map();
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!region[i]) continue;
+        const L = grown[i];
+        if (!L || L === labels[i]) continue;
+        const kB = Math.floor(y / blk) * bw + Math.floor(x / blk);
+        let ph = phB.get(kB);
+        if (!ph) { ph = phaseAt((x + 0.5) * pixel, (h - y - 0.5) * pixel); phB.set(kB, ph); }
+        const px = (x + 0.5) * pixel, py = (h - y - 0.5) * pixel;
+        const fu = Ip[0][0] * px + Ip[0][1] * py - ph[0], fv = Ip[1][0] * px + Ip[1][1] * py - ph[1];
+        const [p, q] = pos[L - 1];
+        if (Math.abs(fu - p) > 1.5 || Math.abs(fv - q) > 0.75) continue;   // too far from its own place
+        labels[i] = L;
+        regrown++;
+      }
+      void fuv;
+    }
+
     // Crown boxes and areas (after merges and splits).
     const area2 = new Float64Array(total + 1), box = Array.from({ length: total + 1 }, () => [Infinity, Infinity, -Infinity, -Infinity]);
     const sumCX = new Float64Array(total + 1), sumCY = new Float64Array(total + 1);
@@ -3895,7 +3963,10 @@
     // edge. The places come from the planting grid fitted over the whole
     // field, so the lines are parallel, evenly spaced and never cross.
     // (opts.lineStyle: "lanes" for the older wavy lanes)
-    const straightLines = latticeMode && (opts.lineStyle ?? "straight") === "straight" && !!phaseAt;
+    // (opts.lineStyle "crowns": through the middle of every own crown, a
+    // gentle wave; "straight", the default: along the planting places)
+    const crownWave = opts.lineStyle === "crowns";
+    const straightLines = latticeMode && ((opts.lineStyle ?? "straight") === "straight" || crownWave) && !!phaseAt;
     const lanes = straightLines || (opts.lineMode || "lanes") === "lanes";
     if (straightLines) {
       // the rows of the whole field, also those left out of the analysis
@@ -3926,11 +3997,37 @@
           // tree is missing, through its planting place
           let t = siteT.get(p + "," + r);
           if (t === undefined || !aliveAll[t]) t = offAt.get(p + "," + r);
-          if (t !== undefined && Math.abs(U(mids[t]) - su) <= 0.45 * inRow && Math.abs(V(mids[t]) - sv) <= 0.35 * rowSpacing) ks.push({ u: U(mids[t]), v: V(mids[t]), tree: true });
-          else ks.push({ u: su, v: sv, tree: false });
+          const own = t !== undefined && Math.abs(U(mids[t]) - su) <= 0.45 * inRow && Math.abs(V(mids[t]) - sv) <= 0.35 * rowSpacing;
+          if (own && crownWave) ks.push({ u: U(mids[t]), v: V(mids[t]), tree: true });
+          else ks.push({ u: su, v: sv, tree: false, t: own ? t : undefined });
         }
         if (!ks.length) continue;
         ks.sort((p, q) => p.v - q.v);
+        if (!crownWave) {
+          // Straight along the planting places. Only where that straight line
+          // would miss its own tree (a crown grown off to one side) does it
+          // bend, just enough to run over that crown (0.4 m inside its edge),
+          // so every tree of the diagonal is on its line.
+          for (let i = 0; i < ks.length; i++) {
+            const kk = ks[i];
+            if (kk.t === undefined) continue;
+            const L = kk.t + 1;
+            const a0 = ks[Math.max(0, i - 1)], a1 = ks[Math.min(ks.length - 1, i + 1)];
+            const sl = a1.v > a0.v ? (a1.u - a0.u) / (a1.v - a0.v) : slope;
+            let hit = false;
+            for (let dv = -0.45 * rowSpacing; dv <= 0.45 * rowSpacing && !hit; dv += 0.25) {
+              const [x, y] = toXY(kk.u + sl * dv, kk.v + dv);
+              if (labelAt(x, y) === L) hit = true;
+            }
+            if (hit) continue;
+            const cu = U(mids[kk.t]), cv = V(mids[kk.t]);
+            let lo = cu, hi = cu;
+            for (let s = pixel / 2; s < inRow; s += pixel / 2) { const [x, y] = toXY(cu - s, cv); if (labelAt(x, y) !== L) break; lo = cu - s; }
+            for (let s = pixel / 2; s < inRow; s += pixel / 2) { const [x, y] = toXY(cu + s, cv); if (labelAt(x, y) !== L) break; hi = cu + s; }
+            const inset = Math.min(0.4, (hi - lo) / 2);
+            ks[i] = { u: Math.min(hi - inset, Math.max(lo + inset, kk.u + sl * (cv - kk.v))), v: cv, tree: true };
+          }
+        }
         for (let q = 1; q < ks.length; q++) ks[q].v = Math.max(ks[q].v, ks[q - 1].v + 0.5);
         spots.sort((p, q) => p.v - q.v);
         const f = ks[0], l = ks[ks.length - 1];
@@ -4855,6 +4952,8 @@
         grid_pairs_checked: slipPairs,
         grid_position_slips: slips,
         design_ft: design,
+        line_style: straightLines ? (crownWave ? "crowns" : "straight") : "lanes",
+        crown_pixels_reassigned_by_planting_place: regrown,
         area_analysed: areaUsed,
         rows_analysed: rowsKept,
         lattice_fit: latticeInfo,
@@ -4887,6 +4986,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-04",
+    VERSION: "2026-12-04c",
   };
 })();
