@@ -943,7 +943,7 @@
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
     Object.assign(state, {
-      loaded: false, crowns: new Map(), diagonals: new Map(), guides: [], selected: null, selectedDiagonal: null,
+      loaded: false, crowns: new Map(), diagonals: new Map(), guides: [], empties: [], selected: null, selectedDiagonal: null,
       mode: "select", mergeFrom: null, history: [], future: [], addedCount: 0, startOnly: false, previewUrl: null,
     });
     $("toggle-start-only").checked = false;
@@ -1102,6 +1102,9 @@
         length: pieces.reduce((s, p) => s + pathLength(p), 0), props: {},
       });
     }
+    // empty planting places in the planted rows: drawn as rings in the colour
+    // of their place, so a row reads ODD, EVEN, ODD ... across a missing tree
+    state.empties = (result.empty_places || []).map((e) => ({ x: e.x, y: e.y, row: e.grid_row, place: e.grid_tree, number: e.diagonal, family: family(e.diagonal) }));
     let bounds = [Infinity, Infinity, -Infinity, -Infinity];
     for (const c of result.crowns) {
       const bbox = polysBBox(c.polys);
@@ -1296,6 +1299,13 @@
   function drawDiagonals() {
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
     layers.labels.clearLayers();
+    // An empty planting place: a dashed ring in the colour of its place (no
+    // tree there; the diagonal goes on through it)
+    for (const e of state.empties || []) {
+      L.circle(toLL([e.x, e.y]), { radius: 1.1, renderer: renderers.lines, pane: "main", color: LINE_COLORS[e.family], weight: 2, dashArray: "3 3", fill: true, fillColor: "#ffffff", fillOpacity: 0.35 })
+        .bindTooltip(`Empty planting place (row ${e.row}, place ${e.place}): ${e.family} place, no tree. The ${e.family} diagonal ${dname(e.number)} goes on through it, so the trees either side of it share a colour.`, { sticky: true, className: "crown-tip", direction: "top", offset: [0, -6] })
+        .addTo(layers.lines[e.family]);
+    }
     for (const g of state.guides || []) {
       g.lineLayers = []; g.haloLayers = [];
       for (const piece of g.pieces) {
@@ -1639,6 +1649,7 @@
           : `Blue / red alternate along every row: 0 of ${fmtInt(rc.pairs)} neighbours share a colour.`)
         : `${rc.bad.length} neighbouring pair${rc.bad.length === 1 ? "" : "s"} share a colour (${rc.rowBad || 0} along rows of ${fmtInt(rc.pairs)}, ${rc.acrossBad || 0} across rows).`, rc.bad.length ? "Show" : ""]
       : [null, "No row positions in these results (older notebook version).", ""]);
+    if ((state.empties || []).length) items.push([true, `${fmtInt(state.empties.length)} empty planting places in the rows are shown as dashed rings in the colour of their place, so every row reads ODD, EVEN, ODD …: the two trees either side of an empty place share a colour (e.g. ODD, empty EVEN, ODD) and the diagonal goes on through it.`, ""]);
     if (Number.isFinite(ds.grid_position_slips) && ds.grid_pairs_checked) {
       const ok = ds.grid_position_slips <= 0.06 * ds.grid_pairs_checked;
       items.push([ok ? true : null, `Planting grid: ${fmtInt(ds.grid_pairs_checked - ds.grid_position_slips)} of ${fmtInt(ds.grid_pairs_checked)} crowns are centred on their own planting place${ds.grid_position_slips ? ` (${fmtInt(ds.grid_position_slips)} large or merged crowns lean onto the next place)` : ""}.`, ""]);
@@ -2482,6 +2493,16 @@
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = Math.max(1, 0.1 * s); ctx.stroke();
       };
       const shown = (d) => d.pieces.length && $(d.family === "EVEN" ? "layer-even" : "layer-odd").checked && !state.startOnly;
+      // empty planting places: dashed rings in the colour of their place
+      for (const e of state.empties || []) {
+        if (!$(e.family === "EVEN" ? "layer-even" : "layer-odd").checked || state.startOnly) continue;
+        ctx.beginPath();
+        ctx.arc(X(e.x), Y(e.y), Math.max(3, 1.1 * s), 0, 2 * Math.PI);
+        ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.fill();
+        ctx.setLineDash([Math.max(2, 0.3 * s), Math.max(2, 0.3 * s)]);
+        ctx.strokeStyle = LINE_COLORS[e.family]; ctx.lineWidth = Math.max(1.5, 0.22 * s); ctx.stroke();
+        ctx.setLineDash([]);
+      }
       for (const d of state.diagonals.values()) {
         if (!shown(d)) continue;
         for (const piece of d.pieces) drawLine(piece, LINE_COLORS[d.family], lineW);

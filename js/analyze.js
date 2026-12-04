@@ -5149,6 +5149,31 @@
       } : null));
     }
 
+    // Empty planting places inside the planted rows (between the first and
+    // last tree of each row, in the part analysed), each with the colour of
+    // its place: on the map a row then reads ODD, EVEN, ODD ... also across
+    // a missing tree (the two trees either side of it share a colour, and
+    // the place between them shows the other one).
+    const emptyPlaces = [];
+    if (latticeMode && latticeInfo) {
+      const placed = pos.filter(Boolean);
+      const minI0 = Math.min(...placed.map((p) => p[0])), minJ0 = Math.min(...placed.map((p) => p[1]));
+      const offSites = new Set();
+      for (const [t, [pp, qq]] of offPos) if (aliveAll[t]) offSites.add(pp + "," + qq);
+      const span = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) {
+        const [p, q] = pos[t], r = span.get(q);
+        span.set(q, r ? [Math.min(r[0], p), Math.max(r[1], p)] : [p, p]);
+      }
+      for (const [q, [lo, hi]] of span) for (let p = lo + 1; p < hi; p++) {
+        const key = p + "," + q;
+        if (siteT.has(key) || offSites.has(key)) continue;
+        const xy = spotOnGrid(p, q);
+        if (!xy || !validAt(xy[0], xy[1])) continue;
+        emptyPlaces.push({ x: xy[0], y: xy[1], grid_row: q - minJ0 + 1, grid_tree: p - minI0 + 1, diagonal: numberOf(p * stepDir[1] - q * stepDir[0]) });
+      }
+    }
+
     // ---------------- polygons
     await step("Outlining the crowns …");
     const crowns = [];
@@ -5191,6 +5216,9 @@
       // (guide: a diagonal with no tree in the rows analysed, drawn on through
       // the rows left out so the lines cover the whole field)
       diagonals: [...lines.entries()].map(([number, pieces3]) => (byDiag.has(number) ? { number, pieces: pieces3 } : { number, pieces: pieces3, guide: true })),
+      // empty planting places in the planted rows (x, y in metres), each with
+      // the diagonal (so the colour) of its place
+      empty_places: emptyPlaces,
       settings: {
         in_row_spacing_m: inRow,
         grid_vectors_m: { in_row: a, across: b },
@@ -5270,6 +5298,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-04e",
+    VERSION: "2026-12-04f",
   };
 })();
