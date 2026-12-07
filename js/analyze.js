@@ -4435,6 +4435,140 @@
       return best === null ? null : U(mids[best]);
     };
 
+    // Blocks thinned before (the grower: keep the diagonals; a red diagonal
+    // through red canopy to its end, a blue one through blue, wavy where it
+    // must be). Every tree has the colour of its planting place, except in
+    // blocks thinned before: where an earlier thinning already took out every
+    // second tree of a row (b . b . b), the trees still standing alternate
+    // along the row, red, blue, red ... A tree whose colour changes so moves
+    // to the next diagonal of its new colour (one place over, whose own place
+    // there is empty): that line bends over to it (a gentle wave), and the
+    // line it left is cut there (it has no tree of its colour there), so no
+    // line ever runs over a crown of the other colour and lines never cross.
+    let rowRule = null;
+    const thinnedT = new Uint8Array(total);
+    const takenPlace = new Set();          // "p,q": its tree moved to the next line
+    const recvAt = new Map();              // "num,q" -> the tree that line takes in row q
+    const cutV = new Map();                // num -> v of rows where the line is cut
+    const zoneRows = new Map();            // q -> [{lo, hi, par}]
+    if (latticeMode && latticeInfo && opts.thinnedBlocks !== false) {
+      const rowsT = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t] && diagonal[t]) {
+        const q = pos[t][1];
+        if (!rowsT.has(q)) rowsT.set(q, []);
+        rowsT.get(q).push(t);
+      }
+      // stretches: trees every 2nd place (a step of 4 = one of them missing
+      // too), at least 4 trees with at least 3 steps of 2
+      const stretches = [];
+      for (const [q, list] of rowsT) {
+        list.sort((x, y) => pos[x][0] - pos[y][0]);
+        let run = [list[0]];
+        const close = () => {
+          let twos = 0;
+          for (let k = 1; k < run.length; k++) if (pos[run[k]][0] - pos[run[k - 1]][0] === 2) twos++;
+          if (run.length >= 4 && twos >= 3) stretches.push({ q, lo: pos[run[0]][0], hi: pos[run[run.length - 1]][0], trees: run.slice(), comp: -1, par: Math.abs(diagonal[run[0]]) % 2 });
+        };
+        for (let k = 1; k < list.length; k++) {
+          const st = pos[list[k]][0] - pos[run[run.length - 1]][0];
+          if (st === 2 || st === 4) run.push(list[k]);
+          else { close(); run = [list[k]]; }
+        }
+        close();
+      }
+      let nComp = 0, moved = 0, edgeRow = 0, edgeAcross = 0;
+      if (stretches.length) {
+        for (const s of stretches) {
+          if (!zoneRows.has(s.q)) zoneRows.set(s.q, []);
+          zoneRows.get(s.q).push({ lo: s.lo, hi: s.hi, par: s.par });
+        }
+        // blocks: stretches in neighbouring rows that overlap along the row
+        // and had the same trees taken out (the same parity)
+        for (let i = 0; i < stretches.length; i++) {
+          if (stretches[i].comp >= 0) continue;
+          stretches[i].comp = nComp;
+          const stack = [i];
+          while (stack.length) {
+            const s = stretches[stack.pop()];
+            for (let j = 0; j < stretches.length; j++) {
+              const o = stretches[j];
+              if (o.comp >= 0 || o.par !== s.par || Math.abs(o.q - s.q) !== 1 || o.lo > s.hi + 1 || o.hi < s.lo - 1) continue;
+              o.comp = nComp;
+              stack.push(j);
+            }
+          }
+          nComp++;
+        }
+        const compOf = new Map();
+        for (const s of stretches) for (const t of s.trees) { thinnedT[t] = 1; compOf.set(t, s.comp); }
+        const fl2 = (d) => Math.floor(d / 2);
+        const siteAll = new Map();
+        for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) siteAll.set(pos[t][0] + "," + pos[t][1], t);
+        // each block's way of alternating: the one that meets the full rows
+        // around it with the fewest same-colour neighbours (along the row
+        // counts most), then the one that keeps most trees their colour
+        const cost = Array.from({ length: nComp }, () => [0, 0]);
+        const keep = Array.from({ length: nComp }, () => [0, 0]);
+        for (let t = 0; t < total; t++) {
+          if (!thinnedT[t]) continue;
+          const cp = compOf.get(t), [p, q] = pos[t];
+          for (const cc of [0, 1]) if ((fl2(diagonal[t]) + cc) % 2 === Math.abs(diagonal[t]) % 2) keep[cp][cc]++;
+          for (const [dp, dq, wgt] of [[-1, 0, 10], [1, 0, 10], [0, -1, 1], [0, 1, 1]]) {
+            const s = siteAll.get((p + dp) + "," + (q + dq));
+            if (s === undefined || thinnedT[s]) continue;
+            for (const cc of [0, 1]) if ((fl2(diagonal[t]) + cc) % 2 === Math.abs(diagonal[s]) % 2) cost[cp][cc] += wgt;
+          }
+        }
+        const cOf = cost.map((c, k) => (c[0] < c[1] || (c[0] === c[1] && keep[k][0] >= keep[k][1]) ? 0 : 1));
+        // the numbers of the lines there are (a tree moves to num - 1, or to
+        // num + 1 at the first line)
+        const numsAll = new Set(keysAll.map(numberOf));
+        for (let t = 0; t < total; t++) {
+          if (!thinnedT[t]) continue;
+          const num = diagonal[t];
+          const col = (fl2(num) + cOf[compOf.get(t)]) % 2;
+          if (col === Math.abs(num) % 2) continue;
+          const to = numsAll.has(num - 1) ? num - 1 : num + 1;
+          const [p, q] = pos[t];
+          takenPlace.add(p + "," + q);
+          recvAt.set(to + "," + q, t);
+          if (!cutV.has(num)) cutV.set(num, []);
+          const xy = spotOnGrid(p, q);
+          cutV.get(num).push(xy ? V(xy) : V(mids[t]));
+          diagonal[t] = to;
+          diagOfLabel[t + 1] = to;
+          moved++;
+        }
+        byDiag.clear();
+        for (let t = 0; t < total; t++) if (aliveAll[t] && (pos[t] || preAssigned[t])) {
+          if (!byDiag.has(diagonal[t])) byDiag.set(diagonal[t], []);
+          byDiag.get(diagonal[t]).push(t);
+        }
+        // same colours left where a block meets full rows
+        for (let t = 0; t < total; t++) {
+          if (!thinnedT[t]) continue;
+          const [p, q] = pos[t];
+          for (const dp of [1, -1]) {
+            const s = siteAll.get((p + dp) + "," + q);
+            if (s !== undefined && !thinnedT[s] && Math.abs(diagonal[s]) % 2 === Math.abs(diagonal[t]) % 2) edgeRow++;
+          }
+          for (const dq of [1, -1]) {
+            const s = siteAll.get(p + "," + (q + dq));
+            if (s !== undefined && !thinnedT[s] && Math.abs(diagonal[s]) % 2 === Math.abs(diagonal[t]) % 2) edgeAcross++;
+          }
+        }
+      }
+      rowRule = {
+        rule: "colour of the planting place (diagonals kept); blocks thinned before alternate along the row, their lines wave one place over",
+        trees_in_blocks_thinned_before: stretches.reduce((sum, s) => sum + s.trees.length, 0),
+        rows_with_blocks_thinned_before: new Set(stretches.map((s) => s.q)).size,
+        blocks_thinned_before: nComp,
+        trees_moved_to_the_next_line: moved,
+        same_colour_along_row_where_a_block_meets_a_full_row: edgeRow,
+        same_colour_across_row_where_a_block_meets_a_full_row: edgeAcross,
+      };
+    }
+
     // One unbroken line per diagonal, from its first to its last crown, also
     // across white areas (no image) inside the field.
     const uvLines = new Map();
@@ -4573,6 +4707,19 @@
           const p = (k + r * stepDir[0]) * stepDir[1];
           const xy = spotOnGrid(p, r);
           if (!xy) continue;
+          // (a block thinned before: the tree of this place moved to the next
+          // line - this line is cut in this row; or this line takes the tree
+          // of the next place - it bends over to it, its gate is that tree)
+          if (takenPlace.has(p + "," + r)) { spots.push({ u: U(xy), v: V(xy) }); continue; }
+          {
+            const rc = recvAt.get(num + "," + r);
+            if (rc !== undefined && aliveAll[rc]) {
+              const xy2 = spotOnGrid(pos[rc][0], r) || mids[rc];
+              spots.push({ u: U(xy), v: V(xy) });
+              ks.push({ u: U(xy2), v: V(xy2), su: U(xy2), sv: V(xy2), t: rc });
+              continue;
+            }
+          }
           // over the top of its own tree (the middle of the crown); where the
           // tree is missing, through its planting place
           let t = siteT.get(p + "," + r);
@@ -5403,9 +5550,13 @@
       const ends = opts.lineEnds || "edge";
       if (ends !== "field") {
         const own = (p) => { const l = labelAt(p[0], p[1]); return l > 0 && diagOfLabel[l] === number; };
-        const inField = ends === "edge"
+        const inField0 = ends === "edge"
           ? (p) => { const c = Math.floor(p[0] / pixel), r = h - 1 - Math.floor(p[1] / pixel); return c >= 0 && r >= 0 && c < w && r < h && valid[r * w + c] === 1; }
           : (p) => lineFieldAt(p[0], p[1]);
+        // (a block thinned before: the rows where this line's tree moved to
+        // the next line - the line is not drawn across them)
+        const cuts = cutV.get(number);
+        const inField = cuts ? (p) => inField0(p) && !cuts.some((v0) => Math.abs(V(p) - v0) < 0.5 * rowSpacing) : inField0;
         let g0 = i0, g1 = i1;
         while (g0 <= i1 && !own(pts2[g0])) g0++;
         while (g1 >= i0 && !own(pts2[g1])) g1--;
@@ -5449,184 +5600,6 @@
         continue;
       }
       lines.set(number, i1 > i0 ? [pts2.slice(i0, i1 + 1)] : []);
-    }
-
-    // Colours (the grower's choice, 2026-12-07: keep the diagonals). Every
-    // tree has the colour of its planting place: each diagonal line is one
-    // colour, the trees straight across a row always differ, and a line runs
-    // on through the place of a missing tree (the two trees either side of
-    // ONE missing tree share a colour). Blocks thinned before are the
-    // exception: where an earlier thinning already took out every second
-    // tree of a row (b . b . b), the trees still standing are the planting
-    // grid now, and they alternate along the row, red, blue, red ... (the
-    // diagonals through them alternate in colour). The lines never move: a
-    // line has the colour of the crowns it passes through and changes colour
-    // only in the open ground between two of its trees that differ.
-    let rowRule = null;
-    const thinnedT = new Uint8Array(total);
-    if (latticeMode && latticeInfo && opts.thinnedBlocks !== false) {
-      const rowsT = new Map();
-      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t] && diagonal[t]) {
-        const q = pos[t][1];
-        if (!rowsT.has(q)) rowsT.set(q, []);
-        rowsT.get(q).push(t);
-      }
-      // stretches: trees every 2nd place (a step of 4 = one of them missing
-      // too), at least 4 trees with at least 3 steps of 2
-      const stretches = [];
-      for (const [q, list] of rowsT) {
-        list.sort((x, y) => pos[x][0] - pos[y][0]);
-        let run = [list[0]];
-        const close = () => {
-          let twos = 0;
-          for (let k = 1; k < run.length; k++) if (pos[run[k]][0] - pos[run[k - 1]][0] === 2) twos++;
-          if (run.length >= 4 && twos >= 3) stretches.push({ q, lo: pos[run[0]][0], hi: pos[run[run.length - 1]][0], trees: run.slice(), comp: -1, par: Math.abs(diagonal[run[0]]) % 2 });
-        };
-        for (let k = 1; k < list.length; k++) {
-          const st = pos[list[k]][0] - pos[run[run.length - 1]][0];
-          if (st === 2 || st === 4) run.push(list[k]);
-          else { close(); run = [list[k]]; }
-        }
-        close();
-      }
-      let nComp = 0, moved = 0, edgeRow = 0, edgeAcross = 0, colourChanges = 0, OFF = 0;
-      if (stretches.length) {
-        // blocks: stretches in neighbouring rows that overlap along the row
-        // and had the same trees taken out (the same parity)
-        for (let i = 0; i < stretches.length; i++) {
-          if (stretches[i].comp >= 0) continue;
-          stretches[i].comp = nComp;
-          const stack = [i];
-          while (stack.length) {
-            const s = stretches[stack.pop()];
-            for (let j = 0; j < stretches.length; j++) {
-              const o = stretches[j];
-              if (o.comp >= 0 || o.par !== s.par || Math.abs(o.q - s.q) !== 1 || o.lo > s.hi + 1 || o.hi < s.lo - 1) continue;
-              o.comp = nComp;
-              stack.push(j);
-            }
-          }
-          nComp++;
-        }
-        const compOf = new Map();
-        for (const s of stretches) for (const t of s.trees) { thinnedT[t] = 1; compOf.set(t, s.comp); }
-        const fl2 = (d) => Math.floor(d / 2);
-        const siteAll = new Map();
-        for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) siteAll.set(pos[t][0] + "," + pos[t][1], t);
-        // each block's way of alternating: the one that meets the full rows
-        // around it with the fewest same-colour neighbours (along the row
-        // counts most), then the one that keeps most trees their colour
-        const cost = Array.from({ length: nComp }, () => [0, 0]);
-        const keep = Array.from({ length: nComp }, () => [0, 0]);
-        for (let t = 0; t < total; t++) {
-          if (!thinnedT[t]) continue;
-          const cp = compOf.get(t), [p, q] = pos[t];
-          for (const cc of [0, 1]) if ((fl2(diagonal[t]) + cc) % 2 === Math.abs(diagonal[t]) % 2) keep[cp][cc]++;
-          for (const [dp, dq, wgt] of [[-1, 0, 10], [1, 0, 10], [0, -1, 1], [0, 1, 1]]) {
-            const s = siteAll.get((p + dp) + "," + (q + dq));
-            if (s === undefined || thinnedT[s]) continue;
-            for (const cc of [0, 1]) if ((fl2(diagonal[t]) + cc) % 2 === Math.abs(diagonal[s]) % 2) cost[cp][cc] += wgt;
-          }
-        }
-        const cOf = cost.map((c, k) => (c[0] < c[1] || (c[0] === c[1] && keep[k][0] >= keep[k][1]) ? 0 : 1));
-        // numbers: a tree keeps its line's number where it has its line's
-        // colour; otherwise it takes the line's number for the other colour
-        // (the number + OFF, OFF odd, after all the field's numbers)
-        let maxNum = 0;
-        for (const num of lines.keys()) maxNum = Math.max(maxNum, num);
-        for (let t = 0; t < total; t++) maxNum = Math.max(maxNum, diagonal[t]);
-        OFF = mod2(maxNum + 1) === 1 ? maxNum + 1 : maxNum + 2;
-        const origDiag = Int32Array.from(diagonal);
-        for (let t = 0; t < total; t++) {
-          if (!thinnedT[t]) continue;
-          const col = (fl2(origDiag[t]) + cOf[compOf.get(t)]) % 2;
-          if (col !== Math.abs(origDiag[t]) % 2) { diagonal[t] = origDiag[t] + OFF; diagOfLabel[t + 1] = diagonal[t]; moved++; }
-        }
-        // the lines: each straight line unbroken; inside a crown of one of
-        // its trees it has that tree's colour; between two of its trees that
-        // differ it changes colour in the open ground between their crowns
-        const proj = (p) => p[0] * dir[0] + p[1] * dir[1];
-        const onLine = new Map();
-        for (let t = 0; t < total; t++) {
-          if (!aliveAll[t] || !(pos[t] || preAssigned[t]) || !origDiag[t]) continue;
-          if (!onLine.has(origDiag[t])) onLine.set(origDiag[t], []);
-          onLine.get(origDiag[t]).push([proj(mids[t]), diagonal[t], t + 1]);
-        }
-        for (const list of onLine.values()) list.sort((x, y) => x[0] - y[0]);
-        const newLines = new Map();
-        const add = (num, seg) => { if (!newLines.has(num)) newLines.set(num, []); newLines.get(num).push(seg); };
-        for (const [num, list] of lines) {
-          const trees = onLine.get(num);
-          for (const piece of list) {
-            if (piece.length < 2) continue;
-            if (!trees || !trees.length || trees.every((tr) => tr[1] === num)) { add(num, piece); continue; }
-            const ownNum = new Map(trees.map((tr) => [tr[2], tr[1]]));
-            const target = piece.map(([x, y]) => {
-              const l = labelAt(x, y);
-              return l > 0 && ownNum.has(l) ? ownNum.get(l) : null;
-            });
-            const nearestAlong = (s) => {
-              let lo = 0, hi = trees.length - 1;
-              while (lo < hi) { const mid = (lo + hi) >> 1; if (trees[mid][0] < s) lo = mid + 1; else hi = mid; }
-              return lo > 0 && Math.abs(trees[lo - 1][0] - s) < Math.abs(trees[lo][0] - s) ? trees[lo - 1][1] : trees[lo][1];
-            };
-            const known = [];
-            for (let i = 0; i < piece.length; i++) if (target[i] !== null) known.push(i);
-            if (!known.length) { for (let i = 0; i < piece.length; i++) target[i] = nearestAlong(proj(piece[i])); }
-            else {
-              for (let i = 0; i < known[0]; i++) target[i] = target[known[0]];
-              for (let i = known[known.length - 1] + 1; i < piece.length; i++) target[i] = target[known[known.length - 1]];
-              for (let k = 0; k + 1 < known.length; k++) {
-                const i0 = known[k], i1 = known[k + 1];
-                if (i1 - i0 <= 1) continue;
-                const a0 = target[i0], a1 = target[i1];
-                const mid = Math.round((i0 + i1) / 2);
-                for (let i = i0 + 1; i < i1; i++) target[i] = a0 === a1 ? a0 : (i < mid ? a0 : a1);
-              }
-            }
-            let i0 = 0;
-            for (let i = 1; i <= piece.length; i++) {
-              if (i < piece.length && target[i] === target[i0]) continue;
-              const seg = piece.slice(i0 > 0 ? i0 - 1 : 0, i);
-              if (seg.length > 1) add(target[i0], seg);
-              if (i < piece.length) colourChanges++;
-              i0 = i;
-            }
-          }
-        }
-        byDiag.clear();
-        for (let t = 0; t < total; t++) if (aliveAll[t] && (pos[t] || preAssigned[t])) {
-          if (!byDiag.has(diagonal[t])) byDiag.set(diagonal[t], []);
-          byDiag.get(diagonal[t]).push(t);
-        }
-        lines.clear();
-        for (const [num, pcs] of newLines) if (byDiag.has(num) && pcs.length) lines.set(num, pcs);
-        for (const num of byDiag.keys()) if (!lines.has(num)) lines.set(num, []);
-        // same colours left where a block meets full rows
-        for (let t = 0; t < total; t++) {
-          if (!thinnedT[t]) continue;
-          const [p, q] = pos[t];
-          for (const dp of [1, -1]) {
-            const s = siteAll.get((p + dp) + "," + q);
-            if (s !== undefined && !thinnedT[s] && Math.abs(diagonal[s]) % 2 === Math.abs(diagonal[t]) % 2) edgeRow++;
-          }
-          for (const dq of [1, -1]) {
-            const s = siteAll.get(p + "," + (q + dq));
-            if (s !== undefined && !thinnedT[s] && Math.abs(diagonal[s]) % 2 === Math.abs(diagonal[t]) % 2) edgeAcross++;
-          }
-        }
-      }
-      rowRule = {
-        rule: "colour of the planting place (diagonals kept); blocks thinned before alternate along the row",
-        trees_in_blocks_thinned_before: stretches.reduce((sum, s) => sum + s.trees.length, 0),
-        rows_with_blocks_thinned_before: new Set(stretches.map((s) => s.q)).size,
-        blocks_thinned_before: nComp,
-        trees_changing_colour: moved,
-        same_colour_along_row_where_a_block_meets_a_full_row: edgeRow,
-        same_colour_across_row_where_a_block_meets_a_full_row: edgeAcross,
-        line_colour_changes: colourChanges,
-        other_colour_numbers_from: OFF ? OFF + 1 : null,
-      };
     }
 
     // Off-grid crowns take the diagonal whose line runs through them.
@@ -5844,6 +5817,13 @@
       for (const [q, [lo, hi]] of span) for (let p = lo + 1; p < hi; p++) {
         const key = p + "," + q;
         if (siteT.has(key) || offSites.has(key)) continue;
+        // (in a block thinned before, the places emptied by that thinning are
+        // no missing trees: only its own places without a tree are)
+        {
+          const zr = zoneRows.get(q);
+          const par = Math.abs(numberOf(p * stepDir[1] - q * stepDir[0])) % 2;
+          if (zr && zr.some((s) => p > s.lo && p < s.hi && par !== s.par)) continue;
+        }
         const xy = spotOnGrid(p, q);
         if (!xy || !validAt(xy[0], xy[1])) continue;
         // (only where its diagonal is drawn: at the very edge of the image a
@@ -5987,6 +5967,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07f",
+    VERSION: "2026-12-07g",
   };
 })();
