@@ -426,6 +426,18 @@ input[type="range"] { width: 100%; accent-color: var(--red); }
 }
 .diag-label.even span { color: var(--even-line); }
 .diag-label.odd span { color: var(--odd-line); }
+/* label on each tree (row and place, or canopy): white on the crown */
+.tree-label { pointer-events: none; }
+.tree-label span {
+  position: absolute;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  color: #fff;
+  font: 700 11px/1.15 var(--font);
+  text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000;
+  pointer-events: none;
+}
 /* "start": small black word just outside the first end of the start line. */
 .start-label span {
   position: absolute;

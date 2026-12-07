@@ -3619,6 +3619,58 @@
       void fuv;
     }
 
+    // A crown stays on its own side of the alley: its canopy beyond the
+    // middle of the alley, where the next row has a tree of its own touching
+    // it, belongs to that tree (a crown sending an arm into the next row
+    // looks cut wrong). Where the next row has no tree there, the crown may
+    // spread over, as real trees do.
+    // (tested 2026-12-07: in closed canopy (Harpe) the cut along the middle of
+    // the alley made rectangular crowns, so it is OFF unless opts.rowSides)
+    let alleyFixed = 0;
+    if (latticeInfo && phaseAt && opts.rowSides === true) {
+      const Ip = inv2(a, b);
+      const blk = 8, bwB = Math.ceil(w / blk), phB = new Map();
+      const bandOf = new Map();
+      const foreign = [];
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x, l = labels[i];
+        if (!l) continue;
+        const t = l - 1;
+        if (t >= total || !pos[t] || young[t] || !aliveAll[t]) continue;
+        const kB = ((y / blk) | 0) * bwB + ((x / blk) | 0);
+        let ph = phB.get(kB);
+        if (!ph) { ph = phaseAt((x + 0.5) * pixel, (h - y - 0.5) * pixel); phB.set(kB, ph); }
+        const px = (x + 0.5) * pixel, py = (h - y - 0.5) * pixel;
+        const q = Math.round(Ip[1][0] * px + Ip[1][1] * py - ph[1]);
+        if (q !== pos[t][1]) { bandOf.set(i, q); foreign.push(i); }
+      }
+      let frontier = [];
+      for (const i of foreign) {
+        const x = i % w, q = bandOf.get(i);
+        for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
+          if (j < 0 || j >= n || bandOf.has(j)) continue;
+          const lj = labels[j];
+          if (!lj) continue;
+          const s = lj - 1;
+          if (s < total && pos[s] && !young[s] && aliveAll[s] && pos[s][1] === q) { frontier.push([i, lj]); break; }
+        }
+      }
+      const done = new Set();
+      while (frontier.length) {
+        const next = [];
+        for (const [i, lj] of frontier) {
+          if (done.has(i)) continue;
+          done.add(i); labels[i] = lj; alleyFixed++;
+          const x = i % w, q = bandOf.get(i);
+          for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
+            if (j < 0 || j >= n || done.has(j) || bandOf.get(j) !== q) continue;
+            next.push([j, lj]);
+          }
+        }
+        frontier = next;
+      }
+    }
+
     // Crown boxes and areas (after merges and splits).
     const area2 = new Float64Array(total + 1), box = Array.from({ length: total + 1 }, () => [Infinity, Infinity, -Infinity, -Infinity]);
     const sumCX = new Float64Array(total + 1), sumCY = new Float64Array(total + 1);
@@ -4413,10 +4465,38 @@
           const gates = ks.map((kk) => {
             const core = kk.t === undefined ? null : coreNear(kk.t, kk.su, kk.sv, B0);
             if (!core) return { v: kk.sv, lo: kk.su - 0.2 * inRow - ref(kk.sv), hi: kk.su + 0.2 * inRow - ref(kk.sv), m: 0.2 * inRow };
-            // (through the middle of the crown: at least 70 % of the way from
-            // its edge to its core)
-            const L = kk.t + 1, need = (opts.canopyMiddle ?? 0.7) * core.d;
+            // (through the inner part of the crown: at least 45 % of the way
+            // from its edge to its core; stricter bent the lines at every
+            // crown that grew a little off its place)
+            // (a small crown, less than about 3 m across, is crossed anywhere
+            // over it: its inner part is too narrow a window, and the line
+            // would kink to hit it)
+            // (at most 0.8 m inside the edge: clearly over the canopy, and the
+            // line stays straight, as the grower draws it)
+            const L = kk.t + 1, need = core.d >= 1.5 ? Math.min(0.8, (opts.canopyMiddle ?? 0.45) * core.d) : Math.min(0.15, 0.5 * core.d);
+            // first on the row line itself, as the grower draws it: the
+            // stretch of the crown's inner part that crosses its own row
+            // (nearest to the planting place); only a crown that does not
+            // reach its row line is crossed at its core
+            {
+              let best = null, run = null;
+              const take = () => {
+                if (!run) return;
+                const dd = kk.su < run[0] ? run[0] - kk.su : kk.su > run[1] ? kk.su - run[1] : 0;
+                if (!best || dd < best.dd) best = { lo: run[0], hi: run[1], dd };
+                run = null;
+              };
+              for (let u = kk.su - 0.45 * inRow; u <= kk.su + 0.45 * inRow; u += pixel / 2) {
+                if (depthAtUV(u, kk.sv, L) >= need) { if (!run) run = [u, u]; else run[1] = u; } else take();
+              }
+              take();
+              if (best && best.hi - best.lo >= Math.min(1.0, 0.5 * core.d) && best.dd <= 0.25 * inRow) return { v: kk.sv, lo: best.lo - ref(kk.sv), hi: best.hi - ref(kk.sv), m: Math.min(0.3 * core.d, (best.hi - best.lo) / 2) };
+            }
             const cc = kk.su + B0 * (core.v - kk.sv), lim0 = cc - 0.45 * inRow, lim1 = cc + 0.45 * inRow;
+            // (a crown that leaned far off its place, not within a quarter step
+            // of it: the line goes straight on through the planting place, as
+            // for a missing tree; the tree keeps the colour of its place)
+            if (Math.abs(core.u - cc) > 0.25 * inRow + core.d) return { v: kk.sv, lo: kk.su - 0.2 * inRow - ref(kk.sv), hi: kk.su + 0.2 * inRow - ref(kk.sv), m: 0.2 * inRow };
             let lo = core.u, hi = core.u;
             for (let u = core.u - pixel / 2; u >= lim0; u -= pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; lo = u; }
             for (let u = core.u + pixel / 2; u <= lim1; u += pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; hi = u; }
@@ -5472,6 +5552,7 @@
         line_bends_to_reach_canopy: bentToCanopy,
         line_stretches_straightened_to_keep_apart: straightened,
         crown_pixels_reassigned_by_planting_place: regrown,
+        crown_pixels_given_to_the_next_row: alleyFixed,
         area_analysed: areaUsed,
         rows_analysed: rowsKept,
         lattice_fit: latticeInfo,
@@ -5505,6 +5586,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07a",
+    VERSION: "2026-12-07b",
   };
 })();

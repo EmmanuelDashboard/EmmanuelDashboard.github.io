@@ -265,11 +265,12 @@
       lines: { EVEN: L.layerGroup(), ODD: L.layerGroup() },
       arrows: { EVEN: L.layerGroup(), ODD: L.layerGroup() },
       labels: L.layerGroup(),
+      treeLabels: L.layerGroup(),
       start: L.layerGroup(),
       select: L.layerGroup(),
       draw: L.layerGroup(),
     };
-    for (const key of ["image", "crowns", "labels", "start", "select", "draw"]) layers[key].addTo(map);
+    for (const key of ["image", "crowns", "labels", "treeLabels", "start", "select", "draw"]) layers[key].addTo(map);
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].addTo(map); layers.arrows[f].addTo(map); }
 
     L.control.scale({ imperial: true, metric: false, position: "bottomleft", maxWidth: 160 }).addTo(map);
@@ -322,6 +323,7 @@
         : `${e.latlng.lng.toFixed(1)} m, ${e.latlng.lat.toFixed(1)} m`;
     });
     map.on("zoomend", updateLabelVisibility);
+    map.on("moveend", drawTreeLabels);
     map.on("click", onMapClick);
     map.on("dblclick", (e) => { if (state.mode === "draw") { L.DomEvent.stop(e); finishDraw(); } });
   }
@@ -939,7 +941,7 @@
   }
 
   function resetState() {
-    for (const group of [layers.image, layers.crowns, layers.labels, layers.start, layers.select, layers.draw]) group.clearLayers();
+    for (const group of [layers.image, layers.crowns, layers.labels, layers.treeLabels, layers.start, layers.select, layers.draw]) group.clearLayers();
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
     Object.assign(state, {
@@ -1224,7 +1226,59 @@
 
   function crownTip(c) {
     const f = c.excluded ? "not pecan" : family(c.diagonal);
-    return `<strong>${c.id}</strong> · ${dname(c.diagonal)} ${f}<br>${fmtArea(c.area)}`;
+    const p = c.props || {};
+    const rp = p.grid_row != null && p.grid_tree != null ? ` · row ${p.grid_row}, place ${p.grid_tree}` : "";
+    return `<strong>${c.id}</strong>${rp} · ${dname(c.diagonal)} ${f}<br>${fmtArea(c.area)}`;
+  }
+
+  // The label of a tree (on the map when zoomed in, and on the exported map):
+  // its row and place in the row (R12 P54), its canopy, or both.
+  function treeLabelText(c, mode) {
+    const p = c.props || {};
+    const rp = p.grid_row != null && p.grid_tree != null ? `R${p.grid_row} P${p.grid_tree}` : "off grid";
+    if (mode === "area") return fmtArea(c.area);
+    if (mode === "both") return `${rp}\n${fmtArea(c.area)}`;
+    return rp;
+  }
+
+  // where the label sits: the middle of the crown's largest outline
+  function treeLabelPoint(c) {
+    if (c.labelPt) return c.labelPt;
+    let best = null, bestA = -1;
+    for (const poly of c.polys || []) {
+      const ring = poly[0];
+      if (!ring || ring.length < 3) continue;
+      let a2 = 0, cx = 0, cy = 0;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const cr = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+        a2 += cr; cx += (ring[j][0] + ring[i][0]) * cr; cy += (ring[j][1] + ring[i][1]) * cr;
+      }
+      if (Math.abs(a2) > bestA && a2 !== 0) { bestA = Math.abs(a2); best = [cx / (3 * a2), cy / (3 * a2)]; }
+    }
+    c.labelPt = best || (c.bbox ? [(c.bbox[0] + c.bbox[2]) / 2, (c.bbox[1] + c.bbox[3]) / 2] : null);
+    return c.labelPt;
+  }
+
+  function drawTreeLabels() {
+    if (!layers || !layers.treeLabels) return;
+    layers.treeLabels.clearLayers();
+    const sel = $("layer-treelabels");
+    const mode = sel ? sel.value : "both";
+    if (!state.loaded || mode === "none" || state.startOnly || !$("layer-crowns").checked) return;
+    // (only when zoomed in far enough to read them: a few trees across)
+    if (map.getZoom() < state.fitZoom + 2) return;
+    const view = map.getBounds().pad(0.05);
+    let k = 0;
+    for (const c of state.crowns.values()) {
+      if (c.removed || c.excluded) continue;
+      const pt = treeLabelPoint(c);
+      if (!pt) continue;
+      const ll = toLL(pt);
+      if (!view.contains(ll)) continue;
+      if (++k > 1500) break;
+      const html = escapeHtml(treeLabelText(c, mode)).replace("\n", "<br>");
+      L.marker(ll, { icon: L.divIcon({ className: "tree-label", html: `<span>${html}</span>`, iconSize: [0, 0], iconAnchor: [0, 0] }), interactive: false, keyboard: false }).addTo(layers.treeLabels);
+    }
   }
 
   function makeCrownLayer(c) {
@@ -2578,6 +2632,34 @@
         }
       }
 
+      // A label on each tree (row and place, or canopy), as chosen in Layers.
+      {
+        const sel = $("layer-treelabels");
+        const mode = sel ? sel.value : "both";
+        // (sized to the tree spacing; left out where the trees are too close
+        // together in the picture to read them)
+        const ds2 = (state.summary && state.summary.diagonal_settings) || {};
+        const spacingPx = (ds2.in_row_spacing_m || 6) * s;
+        const fontT = Math.round(Math.max(9, Math.min(30, 0.16 * spacingPx)));
+        if (mode !== "none" && spacingPx >= 55 && $("layer-crowns").checked) {
+          ctx.font = `700 ${fontT}px system-ui, sans-serif`;
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.lineWidth = Math.max(2, fontT / 4); ctx.strokeStyle = "rgba(0,0,0,0.85)"; ctx.fillStyle = "#ffffff";
+          for (const c of state.crowns.values()) {
+            if (c.removed || c.excluded) continue;
+            const pt = treeLabelPoint(c);
+            if (!pt) continue;
+            const lines2 = treeLabelText(c, mode).split("\n");
+            lines2.forEach((tx, k) => {
+              const yy = Y(pt[1]) + (k - (lines2.length - 1) / 2) * fontT * 1.1;
+              ctx.strokeText(tx, X(pt[0]), yy);
+              ctx.fillText(tx, X(pt[0]), yy);
+            });
+          }
+          ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+        }
+      }
+
       // Footer: title, legend, totals, start, scale bar.
       const t = state.totals;
       const fy = Hmap;
@@ -2724,6 +2806,7 @@
     $("link-about").addEventListener("click", (e) => { e.preventDefault(); $("about-modal").showModal(); });
 
     for (const id of ["layer-image", "layer-crowns", "layer-even", "layer-odd", "layer-labels"]) $(id).addEventListener("change", applyLineVisibility);
+    for (const id of ["layer-crowns", "layer-treelabels"]) $(id).addEventListener("change", drawTreeLabels);
     $("fill-opacity").addEventListener("input", (e) => { state.fillOpacity = +e.target.value; restyleCrowns(); });
 
     // Plan and start go together: removing a family starts on its first line.
