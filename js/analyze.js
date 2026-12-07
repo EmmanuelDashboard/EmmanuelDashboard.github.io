@@ -1975,6 +1975,86 @@
     let overhangKept = 0, bareKept = 0;
     const radius = Math.ceil(inRow / pixel);
     const minArea = 0.2 * percentile(Array.from({ length: count }, (_, t) => sizes[t + 1]).filter((s, t) => alive[t] && eligible[t]), 50);
+    // A crown at the empty place (sr, sc), grown over the canopy (score: tree
+    // height, else how deep inside the canopy) from its highest point near
+    // the place, against the neighbouring crowns `donors` grown from their
+    // own tops; highest pixels first, inside the neighbours' canopy within
+    // 1.5 tree spacings of the place. Returns its pixels, or null.
+    const growBetween = (sr, sc, donors) => {
+      const Rw = Math.ceil(1.5 * radius);
+      const x0 = Math.max(0, sc - Rw), x1 = Math.min(w - 1, sc + Rw), y0 = Math.max(0, sr - Rw), y1 = Math.min(h - 1, sr + Rw);
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      const own = new Set(donors.map((o) => o + 1));
+      const inRegion = (x, y) => own.has(labels[y * w + x]);
+      const lab = new Int8Array(bw * bh);  // 0 not reached, -1 outside, 1 new crown, 2.. neighbours
+      const seeds = [];
+      let best = -1, bestS = -Infinity;
+      if (chm) {
+        // With the tree height: its own treetop near the place (a peak, the
+        // highest point within 1.25 m, not a neighbour's top). Without one
+        // the canopy over the place is the neighbours' branches: no tree.
+        const rq = Math.max(1, Math.round((0.45 * inRow) / pixel)), rp = Math.max(1, Math.round(1.25 / pixel));
+        const tops = donors.map((o) => [pts[o][0] / pixel - 0.5, h - pts[o][1] / pixel - 0.5]);
+        for (let y = Math.max(y0 + 1, sr - rq); y <= Math.min(y1 - 1, sr + rq); y++) for (let x = Math.max(x0 + 1, sc - rq); x <= Math.min(x1 - 1, sc + rq); x++) {
+          if ((x - sc) ** 2 + (y - sr) ** 2 > rq * rq || !inRegion(x, y)) continue;
+          const i = y * w + x, v = score[i];
+          if (v < peakMin || v <= bestS) continue;
+          if (score[i - 1] > v || score[i + 1] > v || score[i - w] > v || score[i + w] > v) continue;
+          if (tops.some(([tx, ty]) => (tx - x) ** 2 + (ty - y) ** 2 < (1.5 / pixel) ** 2)) continue;
+          let peak = true;
+          for (let dy = -rp; dy <= rp && peak; dy++) for (let dx = -rp; dx <= rp; dx++) {
+            const yy = y + dy, xx = x + dx;
+            if (yy < 0 || xx < 0 || yy >= h || xx >= w || dx * dx + dy * dy > rp * rp) continue;
+            if (score[yy * w + xx] > v) { peak = false; break; }
+          }
+          if (peak) { bestS = v; best = (y - y0) * bw + (x - x0); }
+        }
+      } else {
+        const rq = Math.max(1, Math.round((0.25 * inRow) / pixel));
+        for (let y = Math.max(y0, sr - rq); y <= Math.min(y1, sr + rq); y++) for (let x = Math.max(x0, sc - rq); x <= Math.min(x1, sc + rq); x++) {
+          if ((x - sc) ** 2 + (y - sr) ** 2 > rq * rq || !inRegion(x, y)) continue;
+          const sv = score[y * w + x];
+          if (sv > bestS) { bestS = sv; best = (y - y0) * bw + (x - x0); }
+        }
+      }
+      if (best < 0) return null;
+      seeds.push([best, 1]);
+      donors.forEach((o, k) => {
+        const px = Math.floor(pts[o][0] / pixel), py = h - 1 - Math.floor(pts[o][1] / pixel);
+        let bb = -1, bd = Infinity;
+        if (px >= x0 && px <= x1 && py >= y0 && py <= y1 && labels[py * w + px] === o + 1) bb = (py - y0) * bw + (px - x0);
+        else for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          if (labels[y * w + x] !== o + 1) continue;
+          const d = (x - px) ** 2 + (y - py) ** 2;
+          if (d < bd) { bd = d; bb = (y - y0) * bw + (x - x0); }
+        }
+        if (bb >= 0) seeds.push([bb, k + 2]);
+      });
+      let mx = -Infinity, mn = Infinity;
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (inRegion(x, y)) { const v = score[y * w + x]; if (v > mx) mx = v; if (v < mn) mn = v; }
+      const levels = 256, spanS = mx - mn || 1;
+      const lev = (k) => Math.min(levels - 1, Math.max(0, Math.floor(((mx - score[(y0 + ((k / bw) | 0)) * w + x0 + (k % bw)]) / spanS) * (levels - 1))));
+      const buckets = Array.from({ length: levels }, () => []);
+      for (const [k, s] of seeds) { if (lab[k]) continue; lab[k] = s; buckets[lev(k)].push(k); }
+      for (let b = 0; b < levels; b++) {
+        const bk = buckets[b];
+        for (let i = 0; i < bk.length; i++) {
+          const k = bk[i], kx = k % bw, ky = (k / bw) | 0, l = lab[k];
+          for (const [nx, ny] of [[kx - 1, ky], [kx + 1, ky], [kx, ky - 1], [kx, ky + 1]]) {
+            if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+            const j = ny * bw + nx;
+            if (lab[j]) continue;
+            if (!inRegion(x0 + nx, y0 + ny)) { lab[j] = -1; continue; }
+            lab[j] = l;
+            buckets[Math.max(b, lev(j))].push(j);
+          }
+        }
+        buckets[b] = null;
+      }
+      const out = new Set();
+      for (let k = 0; k < bw * bh; k++) if (lab[k] === 1) out.add((y0 + ((k / bw) | 0)) * w + x0 + (k % bw));
+      return out;
+    };
     for (const t of [...site.values()]) {
       const [i, j] = pos[t];
       for (let gap = 1; gap <= 3; gap++) {
@@ -1993,25 +2073,15 @@
           if (vacated.has((i + q) + "," + j)) continue;   // the tree moved off this place: no tree here
           const owners = [t + 1, right + 1].filter((l) => l === at);
           if (!owners.length) continue;  // bare: missing tree
-          const r0 = Math.max(0, sr - radius), r1 = Math.min(h - 1, sr + radius);
-          const c0 = Math.max(0, sc - radius), c1 = Math.min(w - 1, sc + radius);
-          const take = [];
-          for (let y = r0; y <= r1; y++) for (let x = c0; x <= c1; x++) {
-            const l = labels[y * w + x];
-            if (l !== t + 1 && l !== right + 1) continue;
-            const own = l === t + 1 ? pts[t] : pts[right];
-            const px = (x + 0.5) * pixel, py = (h - y - 0.5) * pixel;
-            if ((px - spot[0]) ** 2 + (py - spot[1]) ** 2 < (px - own[0]) ** 2 + (py - own[1]) ** 2) take.push(y * w + x);
-          }
-          if (take.length * area < 0.0001 || take.length < minArea) continue;
-          // keep the piece connected to the spot
-          const set = new Set(take), seen = new Set([sr * w + sc]), stack = [sr * w + sc];
-          if (!set.has(sr * w + sc)) continue;
-          while (stack.length) {
-            const u = stack.pop(), ux = u % w;
-            for (const v of [ux > 0 ? u - 1 : -1, ux < w - 1 ? u + 1 : -1, u - w, u + w]) if (v >= 0 && set.has(v) && !seen.has(v)) { seen.add(v); stack.push(v); }
-          }
-          if (seen.size < minArea) continue;
+          // The new crown is grown over the canopy (tree height, else how deep
+          // inside the canopy) from its own highest point near the place,
+          // against the neighbours grown from their tops: it meets them
+          // along the valley between the trees, like a real crown edge (never
+          // a straight cut). Where the canopy only slopes down from a
+          // neighbour (its branches), the new crown stays small and is not a
+          // tree.
+          const seen = growBetween(sr, sc, [t, right]);
+          if (!seen || seen.size < minArea) continue;
           // A tree stands in its canopy: the place itself must be well inside
           // canopy (a sliver of a neighbour's crown at the edge of a gap, the
           // place itself on bare ground, is no tree).
@@ -4042,11 +4112,11 @@
     // trees and through the places of missing trees, from field edge to field
     // edge. The places come from the planting grid fitted over the whole
     // field, so the lines are parallel, evenly spaced and never cross.
-    // (opts.lineStyle "centre", the default: a smooth wavy line through the
-    // centre of every own crown, as the growers asked; "straight": straight
+    // (opts.lineStyle "straight", the default, as the grower drew it: straight
     // along the planting places over the middle of every crown, bending only
-    // where it must; "crowns" is the same as "centre"; "lanes": older lanes)
-    const lineStyle = opts.lineStyle ?? "centre";
+    // where it must; "centre": a smooth wavy line through the centre of every
+    // own crown; "crowns" is the same as "centre"; "lanes": older lanes)
+    const lineStyle = opts.lineStyle ?? "straight";
     const crownWave = lineStyle === "centre" || lineStyle === "crowns";
     const straightLines = latticeMode && (lineStyle === "straight" || crownWave) && !!phaseAt;
     const lanes = straightLines || (opts.lineMode || "lanes") === "lanes";
@@ -5298,6 +5368,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-04f",
+    VERSION: "2026-12-06a",
   };
 })();

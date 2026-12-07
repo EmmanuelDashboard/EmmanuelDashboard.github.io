@@ -635,7 +635,7 @@
           area: area && $("an-area").checked ? area : null,
           budget: Number($("an-detail").value) * 1e6,
           diagonalStyle: $("an-diagonals") ? $("an-diagonals").value : "auto",
-          lineStyle: $("an-lines") ? $("an-lines").value : "centre",
+          lineStyle: $("an-lines") ? $("an-lines").value : "straight",
           pixel: info.geo ? null : Number($("an-pixel").value) / 100,
           dsm: dsmFile,
         });
