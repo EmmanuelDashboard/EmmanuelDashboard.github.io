@@ -2234,7 +2234,7 @@
     // height rules dropped, standing on an EMPTY planting position of a row,
     // is a young tree. It becomes a crown (flag YOUNG_TREE), so it is counted
     // and takes its place in the EVEN / ODD alternation.
-    let gridSearch = null, fineSearch = null, rowWalk = null, darkSearch = null, darkWalk = null, midWalk = null, leafWalk = null, youngStrip = null;
+    let gridSearch = null, fineSearch = null, rowWalk = null, darkSearch = null, darkWalk = null, midWalk = null, leafWalk = null, youngStrip = null, youngFlat = 0, youngSliver = 0, youngTiny = 0;
     if (small) {
       await step("Young trees on empty planting positions …");
       const I = inv2(a, b);
@@ -3539,6 +3539,75 @@
           }
         }
       }
+
+      // With the tree height: a young tree stands up from the ground on its
+      // own (its own top at least 0.8 m high, measured away from the edge of
+      // any other crown, so a big neighbour's height does not count). A flat
+      // green patch (weeds, grass, stump sprouts, a green mark on the soil)
+      // is no pecan, however green it is. A tiny piece (under 1 m²) that is
+      // over 3 m high next to a crown over 4.5 m is a sliver of that big
+      // crown, not a young tree. (Checked by eye on Register and Barber: the
+      // flat ones are low weed patches on the strip, the real replants show
+      // a top 1 to 5 m high.)
+      if (chm && opts.youngMustStand !== false && extra.some((e) => e.young && !e.drop)) {
+        const rE = Math.max(1, Math.round(0.4 / pixel)), rD = Math.round(1.5 / pixel);
+        const top = new Map(), npx = new Map(), sx = new Map(), sy = new Map();
+        for (let i = 0; i < n; i++) {
+          const l = labels[i];
+          if (l <= count) continue;
+          const e = extra[l - count - 1];
+          if (!e || !e.young || e.drop) continue;
+          const x = i % w, y = (i / w) | 0;
+          npx.set(l, (npx.get(l) || 0) + 1);
+          sx.set(l, (sx.get(l) || 0) + x); sy.set(l, (sy.get(l) || 0) + y);
+          let edge = false;
+          for (let dy = -rE; dy <= rE && !edge; dy++) {
+            const yy = y + dy;
+            if (yy < 0 || yy >= h) continue;
+            for (let dx = -rE; dx <= rE; dx++) {
+              const xx = x + dx;
+              if (xx < 0 || xx >= w) continue;
+              const m = labels[yy * w + xx];
+              if (m && m !== l) { edge = true; break; }
+            }
+          }
+          if (edge || !Number.isFinite(chm[i])) continue;
+          if (!top.has(l) || chm[i] > top.get(l)) top.set(l, chm[i]);
+        }
+        youngFlat = 0; youngSliver = 0;
+        extra.forEach((e, k) => {
+          if (!e.young || e.drop) return;
+          const l = count + k + 1, hmax = top.has(l) ? top.get(l) : 0;
+          const m2 = (npx.get(l) || 0) * area;
+          if (hmax < 0.8) { e.drop = true; youngFlat++; return; }
+          if (m2 < 1 && hmax > 3 && npx.get(l)) {
+            const cx = Math.round(sx.get(l) / npx.get(l)), cy = Math.round(sy.get(l) / npx.get(l));
+            let near = 0;
+            for (let dy = -rD; dy <= rD; dy++) for (let dx = -rD; dx <= rD; dx++) {
+              if (dx * dx + dy * dy > rD * rD) continue;
+              const xx = cx + dx, yy = cy + dy;
+              if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+              const v = chm[yy * w + xx];
+              if (Number.isFinite(v) && v > near) near = v;
+            }
+            if (near > 4.5) { e.drop = true; youngSliver++; }
+          }
+        });
+        if (youngFlat || youngSliver) for (let i = 0; i < n; i++) { const l = labels[i]; if (l > count && extra[l - count - 1] && extra[l - count - 1].drop) { labels[i] = 0; mask[i] = 0; } }
+      } else if (!chm && opts.youngMustStand !== false && extra.some((e) => e.young && !e.drop)) {
+        // Without an elevation model nothing tells a green dot under 1 m²
+        // from a weed: it is not counted as a young tree.
+        const npx = new Map();
+        for (let i = 0; i < n; i++) {
+          const l = labels[i];
+          if (l > count && extra[l - count - 1] && extra[l - count - 1].young) npx.set(l, (npx.get(l) || 0) + 1);
+        }
+        extra.forEach((e, k) => {
+          if (!e.young || e.drop) return;
+          if ((npx.get(count + k + 1) || 0) * area < 1) { e.drop = true; youngTiny++; }
+        });
+        if (youngTiny) for (let i = 0; i < n; i++) { const l = labels[i]; if (l > count && extra[l - count - 1] && extra[l - count - 1].drop) { labels[i] = 0; mask[i] = 0; } }
+      }
     }
     const total = count + extra.length;
     extra.forEach((e, k) => {
@@ -3728,6 +3797,84 @@
         takenL.add(key);
         pos[m.t] = [m.p, m.q];
         replacedLate++;
+      }
+    }
+
+    // Not a pecan: the farmer's planting grid (the design spacing) says
+    // where pecans stand. A crown that is on no planting place is left out
+    // (not counted, not coloured, no label) when
+    //  - it lies past the first or last planted row (woodline, hedge);
+    //  - it is in the alley between rows (over a quarter of the row spacing
+    //    off every row line) and is low for this field (top under half the
+    //    pecans' usual height): a bush, weeds, grass, a machine;
+    //  - it is small (under a quarter of a usual crown), stands alone in
+    //    the alley (touching no crown): a volunteer bush, not a planted tree;
+    //  - it touches the edge of the image and is low, or is far too high
+    //    for a pecan (the elevation model is noisy at the edge), or lies
+    //    past the ends of the rows.
+    // A crown on a row line but off its place (a young tree replanted at its
+    // own spacing, a tree planted a little off) is a pecan and is kept.
+    let notPecan = null;
+    if (latticeInfo && phaseAt && opts.offGridCheck !== false) {
+      const Iq = inv2(a, b);
+      const offT = [];
+      for (let t = 0; t < total; t++) if (aliveAll[t] && !pos[t] && area2[t + 1]) offT.push(t);
+      if (offT.length) {
+        const isOff = new Uint8Array(total + 1);
+        for (const t of offT) isOff[t + 1] = 1;
+        const topL = new Float32Array(total + 1), edgeL = new Uint8Array(total + 1), touchL = new Uint8Array(total + 1);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const i = y * w + x, l = labels[i];
+          if (!l || l > total) continue;
+          if (chm && Number.isFinite(chm[i]) && chm[i] > topL[l]) topL[l] = chm[i];
+          if (!isOff[l]) continue;
+          if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) { edgeL[l] = 1; continue; }
+          for (const j of [i - 1, i + 1, i - w, i + w, i - 2, i + 2, i - 2 * w, i + 2 * w]) {
+            if (!valid[j]) edgeL[l] = 1;
+            const m = labels[j];
+            if (m && m !== l) touchL[l] = 1;
+          }
+        }
+        const tops = [], areas = [];
+        for (let t = 0; t < count; t++) if (aliveAll[t] && pos[t] && area2[t + 1]) { areas.push(area2[t + 1] * area); if (chm) tops.push(topL[t + 1]); }
+        const medTop = tops.length >= 10 ? percentile(tops, 50) : null, p99Top = tops.length >= 10 ? percentile(tops, 99) : null;
+        const medArea = areas.length ? percentile(areas, 50) : 0;
+        const spanQ = new Map();
+        let qLo = Infinity, qHi = -Infinity;
+        for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) {
+          const [p, q] = pos[t], r = spanQ.get(q);
+          spanQ.set(q, r ? [Math.min(r[0], p), Math.max(r[1], p)] : [p, p]);
+          if (q < qLo) qLo = q;
+          if (q > qHi) qHi = q;
+        }
+        notPecan = { past_the_planted_rows: 0, low_in_alley: 0, small_alone_in_alley: 0, at_image_edge: 0, pecan_usual_top_m: medTop };
+        const gone = new Uint8Array(total + 1);
+        for (const t of offT) {
+          const l = t + 1;
+          const cx = (sumCX[l] / area2[l] + 0.5) * pixel, cy = (h - sumCY[l] / area2[l] - 0.5) * pixel;
+          const ph = phaseAt(cx, cy);
+          const u = Iq[0][0] * cx + Iq[0][1] * cy - ph[0], v = Iq[1][0] * cx + Iq[1][1] * cy - ph[1];
+          const dv = Math.abs(v - Math.round(v));
+          let lo = Infinity, hi = -Infinity;
+          for (let dq = -1; dq <= 1; dq++) { const r = spanQ.get(Math.round(v) + dq); if (r) { lo = Math.min(lo, r[0]); hi = Math.max(hi, r[1]); } }
+          const pastEnds = !(u >= lo - 0.5 && u <= hi + 0.5);
+          const low = medTop !== null && topL[l] < 0.5 * medTop;
+          const tooHigh = p99Top !== null && topL[l] > p99Top + 4;
+          let why = null;
+          if (v < qLo - 0.35 || v > qHi + 0.35) why = "past_the_planted_rows";
+          else if (edgeL[l] && (low || tooHigh || pastEnds)) why = "at_image_edge";
+          else if (dv >= 0.25 && low) why = "low_in_alley";
+          else if (dv >= 0.3 && !touchL[l] && area2[l] * area < 0.25 * medArea) why = "small_alone_in_alley";
+          if (!why) continue;
+          notPecan[why]++;
+          gone[l] = 1;
+          aliveAll[t] = 0;
+          if (t < count) alive[t] = 0;
+        }
+        if (notPecan.past_the_planted_rows + notPecan.low_in_alley + notPecan.small_alone_in_alley + notPecan.at_image_edge) {
+          for (let i = 0; i < n; i++) if (gone[labels[i]]) { labels[i] = 0; mask[i] = 0; }
+          for (let l = 1; l <= total; l++) if (gone[l]) area2[l] = 0;
+        }
       }
     }
 
@@ -5534,6 +5681,10 @@
         young_leaf_walk: leafWalk,
         overhang_not_split: overhangKept,
         young_on_strip_check: youngStrip,
+        young_flat_patches_not_counted: youngFlat,
+        not_pecan_off_grid: notPecan,
+        young_slivers_of_big_crowns_not_counted: youngSliver,
+        young_tiny_without_height_not_counted: youngTiny,
         young_full_resolution: fineSearch && {
           positions_searched: fineSearch.on, found_on_positions: fineSearch.onFound,
           between_searched: fineSearch.between, found_between: fineSearch.betweenFound, offset_row_trees: fineSearch.runs,
@@ -5586,6 +5737,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07b",
+    VERSION: "2026-12-07c",
   };
 })();
