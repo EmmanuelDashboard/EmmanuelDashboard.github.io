@@ -5339,32 +5339,45 @@
         for (let j = f0 - 1; j >= i0; j--) if (kind(pts2[j]) === -1) { i0 = Math.min(f0, j + 3); break; }
         for (let j = f1 + 1; j <= i1; j++) if (kind(pts2[j]) === -1) { i1 = Math.max(f1, j - 3); break; }
       }
-      // A line is drawn only where its own pecans are: from its first to its
-      // last own crown (1.5 m past each crown's edge), straight on through
-      // the places of missing trees in between. A diagonal with no pecan on
-      // it is not drawn. (opts.lineEnds "field": on to the field edge.)
-      if (opts.lineEnds !== "field") {
+      // Where a line is drawn (opts.lineEnds):
+      //  "edge" (default, the grower's wish): from the beginning of the
+      //    field to its end - from the edge of the analysed field (the
+      //    rows chosen, the area chosen) on one side to the edge on the
+      //    other, straight on through the places of missing trees. A
+      //    diagonal with no pecan on it is not drawn.
+      //  "own": only from its first to its last own crown (1.5 m past).
+      //  "field": on to the edge of the whole image, every diagonal.
+      const ends = opts.lineEnds || "edge";
+      if (ends !== "field") {
         const own = (p) => { const l = labelAt(p[0], p[1]); return l > 0 && diagOfLabel[l] === number; };
+        const inField = ends === "edge"
+          ? (p) => { const c = Math.floor(p[0] / pixel), r = h - 1 - Math.floor(p[1] / pixel); return c >= 0 && r >= 0 && c < w && r < h && valid[r * w + c] === 1; }
+          : (p) => lineFieldAt(p[0], p[1]);
         let g0 = i0, g1 = i1;
         while (g0 <= i1 && !own(pts2[g0])) g0++;
         while (g1 >= i0 && !own(pts2[g1])) g1--;
         if (g0 > g1) {
           if (!byDiag.has(number)) { lines.set(number, []); continue; }
-        } else {
+        } else if (ends === "own") {
           let d = 0, j = g0;
           while (j > i0 && d < 1.5) { d += Math.hypot(pts2[j][0] - pts2[j - 1][0], pts2[j][1] - pts2[j - 1][1]); j--; }
           i0 = j;
           d = 0; j = g1;
           while (j < i1 && d < 1.5) { d += Math.hypot(pts2[j + 1][0] - pts2[j][0], pts2[j + 1][1] - pts2[j][1]); j++; }
           i1 = j;
+        } else {
+          let a0 = i0, a1 = i1;
+          while (a0 <= a1 && !inField(pts2[a0])) a0++;
+          while (a1 >= a0 && !inField(pts2[a1])) a1--;
+          if (a0 <= a1) { i0 = a0; i1 = a1; }
         }
-        // (and not over ground without image: a stretch of more than 2 m
-        // outside the drone image splits the line)
+        // (and not over ground without image or outside the analysed field:
+        // a stretch of more than 2 m outside it splits the line)
         const pieces4 = [];
         let cur = [], gap = [], gapLen = 0;
         for (let k = i0; k <= i1; k++) {
           const p = pts2[k];
-          if (lineFieldAt(p[0], p[1])) {
+          if (inField(p)) {
             if (gap.length) {
               if (gapLen > 2 && cur.length > 1) { pieces4.push(cur); cur = []; } else if (cur.length) for (const g of gap) cur.push(g);
               gap = []; gapLen = 0;
@@ -5376,7 +5389,10 @@
           }
         }
         if (cur.length > 1) pieces4.push(cur);
-        lines.set(number, pieces4);
+        // (a short piece without any of its own pecans, cut off by a bend of
+        // the field edge, is left out: no line where no pecan is)
+        const pieceLen = (pc) => { let L = 0; for (let k = 1; k < pc.length; k++) L += Math.hypot(pc[k][0] - pc[k - 1][0], pc[k][1] - pc[k - 1][1]); return L; };
+        lines.set(number, ends === "edge" && pieces4.length > 1 ? pieces4.filter((pc) => pc.some(own) || pieceLen(pc) >= 2 * rowSpacing) : pieces4);
         continue;
       }
       lines.set(number, i1 > i0 ? [pts2.slice(i0, i1 + 1)] : []);
@@ -5737,6 +5753,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07c",
+    VERSION: "2026-12-07e",
   };
 })();
