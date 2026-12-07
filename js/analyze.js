@@ -5112,6 +5112,46 @@
         for (let j = f0 - 1; j >= i0; j--) if (kind(pts2[j]) === -1) { i0 = Math.min(f0, j + 3); break; }
         for (let j = f1 + 1; j <= i1; j++) if (kind(pts2[j]) === -1) { i1 = Math.max(f1, j - 3); break; }
       }
+      // A line is drawn only where its own pecans are: from its first to its
+      // last own crown (1.5 m past each crown's edge), straight on through
+      // the places of missing trees in between. A diagonal with no pecan on
+      // it is not drawn. (opts.lineEnds "field": on to the field edge.)
+      if (opts.lineEnds !== "field") {
+        const own = (p) => { const l = labelAt(p[0], p[1]); return l > 0 && diagOfLabel[l] === number; };
+        let g0 = i0, g1 = i1;
+        while (g0 <= i1 && !own(pts2[g0])) g0++;
+        while (g1 >= i0 && !own(pts2[g1])) g1--;
+        if (g0 > g1) {
+          if (!byDiag.has(number)) { lines.set(number, []); continue; }
+        } else {
+          let d = 0, j = g0;
+          while (j > i0 && d < 1.5) { d += Math.hypot(pts2[j][0] - pts2[j - 1][0], pts2[j][1] - pts2[j - 1][1]); j--; }
+          i0 = j;
+          d = 0; j = g1;
+          while (j < i1 && d < 1.5) { d += Math.hypot(pts2[j + 1][0] - pts2[j][0], pts2[j + 1][1] - pts2[j][1]); j++; }
+          i1 = j;
+        }
+        // (and not over ground without image: a stretch of more than 2 m
+        // outside the drone image splits the line)
+        const pieces4 = [];
+        let cur = [], gap = [], gapLen = 0;
+        for (let k = i0; k <= i1; k++) {
+          const p = pts2[k];
+          if (lineFieldAt(p[0], p[1])) {
+            if (gap.length) {
+              if (gapLen > 2 && cur.length > 1) { pieces4.push(cur); cur = []; } else if (cur.length) for (const g of gap) cur.push(g);
+              gap = []; gapLen = 0;
+            }
+            cur.push(p);
+          } else {
+            if (gap.length) gapLen += Math.hypot(p[0] - gap[gap.length - 1][0], p[1] - gap[gap.length - 1][1]);
+            gap.push(p);
+          }
+        }
+        if (cur.length > 1) pieces4.push(cur);
+        lines.set(number, pieces4);
+        continue;
+      }
       lines.set(number, i1 > i0 ? [pts2.slice(i0, i1 + 1)] : []);
     }
 
@@ -5465,6 +5505,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-06e",
+    VERSION: "2026-12-07a",
   };
 })();

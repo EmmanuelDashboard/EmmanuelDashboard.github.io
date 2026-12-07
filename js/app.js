@@ -1102,9 +1102,10 @@
         length: pieces.reduce((s, p) => s + pathLength(p), 0), props: {},
       });
     }
-    // empty planting places in the planted rows: drawn as rings in the colour
-    // of their place, so a row reads ODD, EVEN, ODD ... across a missing tree
-    state.empties = (result.empty_places || []).map((e) => ({ x: e.x, y: e.y, row: e.grid_row, place: e.grid_tree, number: e.diagonal, family: family(e.diagonal) }));
+    // (empty planting places are not marked on the map: the grower asked for
+    // the map to show the pecans only; the diagonal still runs straight on
+    // through a missing tree's place)
+    state.empties = [];
     let bounds = [Infinity, Infinity, -Infinity, -Infinity];
     for (const c of result.crowns) {
       const bbox = polysBBox(c.polys);
