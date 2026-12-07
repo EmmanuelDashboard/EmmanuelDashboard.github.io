@@ -2452,15 +2452,23 @@
     download(fileBase() + "_canopy_per_diagonal.csv", lines.join("\n") + "\n");
   }
 
+  // Every crown as on the map: its diagonal and colour, its row and place
+  // (the label on the tree), its canopy (ft²) and where it is (GPS of the
+  // crown's middle, as in the trees-to-remove list).
   function exportCrownsCsv() {
-    const lines = [csvRow(["crown_id", "diagonal", "family", "canopy_ft2", "status", "source", "notebook_diagonal", "merged_pieces", "height_top_ft", "young_tree", "top_x", "top_y"])];
+    const header = ["crown_id", "diagonal", "family", "grid_row", "grid_tree", "label_on_map", "canopy_ft2", "status", "source", "notebook_diagonal", "merged_pieces", "height_top_ft", "young_tree", "off_grid"];
+    header.push(...(state.toLonLat ? ["longitude", "latitude"] : ["x_m", "y_m"]));
+    const lines = [csvRow(header)];
     for (const c of activeCrowns()) {
       const p = c.props || {};
       const hgt = Number.isFinite(Number(p.height_top_m)) && p.height_top_m !== null && p.height_top_m !== "" ? (Number(p.height_top_m) * FT_PER_M).toFixed(1) : "";
+      const [x, y] = polysCentroid(c.polys);
+      const where = state.toLonLat ? state.toLonLat(x, y).map((v) => v.toFixed(8)) : [x.toFixed(2), y.toFixed(2)];
       lines.push(csvRow([
-        c.id, dname(c.diagonal), family(c.diagonal), ft2(c.area).toFixed(1), c.excluded ? "not_pecan" : "pecan", c.source,
+        c.id, dname(c.diagonal), family(c.diagonal), p.grid_row ?? "", p.grid_tree ?? "", treeLabelText(c, "both").replace("\n", " / "),
+        ft2(c.area).toFixed(1), c.excluded ? "not_pecan" : "pecan", c.source,
         c.origDiagonal === null ? "" : dname(c.origDiagonal), c.members.join(" "),
-        hgt, /YOUNG_TREE/.test(p.review_flags || "") ? "yes" : "", p.top_x ?? "", p.top_y ?? "",
+        hgt, /YOUNG_TREE/.test(p.review_flags || "") ? "yes" : "", /OFF_GRID/.test(p.review_flags || "") ? "yes" : "", ...where,
       ]));
     }
     download(fileBase() + "_crowns_corrected.csv", lines.join("\n") + "\n");
@@ -2519,23 +2527,100 @@
     setLoading("Drawing the map image …");
     await nextFrame();
     try {
+      // With a label on each tree the picture is made sharp enough to read
+      // them (about 70 px from tree to tree); if the browser cannot make a
+      // picture that large, it is made at the usual size without them.
+      const sel0 = $("layer-treelabels");
+      const wantLabels = (sel0 ? sel0.value : "both") !== "none" && $("layer-crowns").checked;
+      let blob = null, lastErr = null;
+      for (const big of wantLabels ? [true, false] : [false]) {
+        try { blob = await drawMapJpg(big); break; } catch (e) { lastErr = e; }
+      }
+      if (!blob) throw lastErr || new Error("the map image could not be made");
+      await download(fileBase() + "_thinning_map.jpg", blob, "image/jpeg");
+    } finally {
+      setLoading("");
+    }
+  }
+
+  async function drawMapJpg(big) {
+    {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       const grow = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
       for (const c of state.crowns.values()) if (!c.removed) for (const poly of c.polys) for (const [x, y] of poly[0]) grow(x, y);
       for (const d of state.diagonals.values()) for (const piece of d.pieces) for (const [x, y] of piece) grow(x, y);
+      // the whole field, as on the screen: all of the drone image (also the
+      // rows that were not analysed)
+      if (state.previewUrl && state.previewBounds && $("layer-image").checked) {
+        const [[by0, bx0], [by1, bx1]] = state.previewBounds;
+        grow(bx0, by0); grow(bx1, by1);
+      }
       if (!Number.isFinite(x0)) throw new Error("nothing to draw");
+      const ds2 = (state.summary && state.summary.diagonal_settings) || {};
+      const inRowM = ds2.in_row_spacing_m || 6;
+      const pitch = ds2.diagonal_spacing_m || 5.4;
+      const sizeFor = (wM, hM) => {
+        let sc = Math.min(6000 / Math.max(wM, hM), Math.sqrt(28e6 / (wM * hM)));
+        if (big) sc = Math.max(sc, Math.min(70 / inRowM, 16000 / Math.max(wM, hM), Math.sqrt(100e6 / (wM * hM))));
+        return sc;
+      };
+      const shown = (d) => d.pieces.length && $(d.family === "EVEN" ? "layer-even" : "layer-odd").checked && !state.startOnly;
+      const endFont = (sc) => Math.max(9, Math.min(40, 0.55 * pitch * sc));
       const pad = 8;
+      // room for the canopy (ft²) written past the end of every line, so no
+      // number is cut at the edge of the picture
+      {
+        const sc = sizeFor(x1 - x0 + 2 * pad, y1 - y0 + 2 * pad);
+        const m = document.createElement("canvas").getContext("2d");
+        m.font = `600 ${endFont(sc)}px system-ui, sans-serif`;
+        const hm = endFont(sc) / sc;
+        const pts = [];
+        for (const d of state.diagonals.values()) {
+          if (!shown(d) || !d.end) continue;
+          const t = state.totals.per.get(d.number) || { area: 0 };
+          const [ax, ay] = labelAxis(d.end);
+          const lx = d.end.tip[0] + ax * 1.6, ly = d.end.tip[1] + ay * 1.6;
+          const wm = m.measureText(fmtArea(t.area)).width / sc + 1;
+          for (const [along, across] of [[0, -0.6], [0, 0.6], [wm, -0.6], [wm, 0.6]]) pts.push([lx + ax * along - ay * across * hm, ly + ay * along + ax * across * hm]);
+        }
+        for (const [x, y] of pts) grow(x, y);
+      }
       x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
       const wM = x1 - x0, hM = y1 - y0;
-      const maxSide = 6000, maxPixels = 28e6;
-      let s = maxSide / Math.max(wM, hM);
-      if (wM * hM * s * s > maxPixels) s = Math.sqrt(maxPixels / (wM * hM));
+      const s = sizeFor(wM, hM);
       const W = Math.round(wM * s), Hmap = Math.round(hM * s);
-      const unit = Math.max(W, Hmap) / 1000;  // text and line sizes follow the image size
-      const footer = Math.round(168 * unit);
+      const unit = Math.max(W, Hmap) / 1000;  // marks on the map follow the image size
+      // Footer texts, sized so that every line fits the picture's width.
+      const t = state.totals;
+      const start = state.diagonals.get(state.start);
+      const youngN = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /YOUNG_TREE/.test((c.props && c.props.review_flags) || "")).length;
+      const title = `${state.name || "Pecan orchard"} · EVEN / ODD diagonal thinning`;
+      const rows = [
+        [COLORS.EVEN, `EVEN (blue): ${fmtArea(t.fam.EVEN.area)} · ${fmtInt(t.fam.EVEN.count)} trees`],
+        [COLORS.ODD, `ODD (red): ${fmtArea(t.fam.ODD.area)} · ${fmtInt(t.fam.ODD.count)} trees`],
+        [null, `All: ${fmtArea(t.all.area)} · ${fmtInt(t.all.count)} trees${youngN ? ` (${fmtInt(youngN)} young)` : ""}${start ? ` · Thinning starts on ${dname(start.number)} (${start.family})` : ""}`],
+      ];
+      const note = (state.empties || []).length ? "Dashed patch = missing tree, in the colour of its planting place (the diagonal goes on through it)." : "";
+      const north = `North up · ${new Date().toISOString().slice(0, 10)} · emmanueldashboard.github.io`;
+      const targetM = Math.max(wM / 6, 10);
+      const ft = [50, 100, 200, 250, 500, 1000, 2000].reduce((b, v) => (Math.abs(v * 0.3048 - targetM) < Math.abs(b * 0.3048 - targetM) ? v : b), 100);
+      const barW = ft * 0.3048 * s;
+      let fu = unit;
+      {
+        const m = document.createElement("canvas").getContext("2d");
+        m.font = "700 26px system-ui, sans-serif";
+        const titleW = m.measureText(title).width;
+        m.font = "500 19px system-ui, sans-serif";
+        const rowW = Math.max(...rows.map(([c, tx]) => m.measureText(tx).width + (c ? 24 : 0)));
+        m.font = "500 14px system-ui, sans-serif";
+        const lastW = (note ? m.measureText(note).width + 40 : 0) + m.measureText(north).width;
+        fu = Math.min(unit, W / (titleW + 60), (W - barW) / (rowW + 100), W / (lastW + 60));
+      }
+      const footer = Math.round(168 * fu);
       const canvas = document.createElement("canvas");
       canvas.width = W; canvas.height = Hmap + footer;
       const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("image too large");
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       const X = (x) => (x - x0) * s, Y = (y) => (y1 - y) * s;
@@ -2585,7 +2670,6 @@
         ctx.fillStyle = colour; ctx.fill();
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = Math.max(1, 0.1 * s); ctx.stroke();
       };
-      const shown = (d) => d.pieces.length && $(d.family === "EVEN" ? "layer-even" : "layer-odd").checked && !state.startOnly;
       // missing trees: shaded dashed patches in the colour of their place
       const emptyR = emptyRadius();
       for (const e of state.empties || []) {
@@ -2607,13 +2691,12 @@
         for (const piece of g.pieces) drawLine(piece, LINE_COLORS[g.family], lineW);
       }
       // Canopy (ft²) at the end of every line.
-      const pitch = (state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.diagonal_spacing_m) || 5.4;
-      const fontPx = Math.max(9, Math.min(40, 0.55 * pitch * s));
+      const fontPx = endFont(s);
       ctx.font = `600 ${fontPx}px system-ui, sans-serif`;
       ctx.textBaseline = "middle";
       for (const d of state.diagonals.values()) {
         if (!shown(d) || !d.end) continue;
-        const t = state.totals.per.get(d.number) || { area: 0 };
+        const td = state.totals.per.get(d.number) || { area: 0 };
         const [ax, ay] = labelAxis(d.end);
         const px = X(d.end.tip[0] + ax * 1.6), py = Y(d.end.tip[1] + ay * 1.6);
         let angle = Math.atan2(-ay, ax);
@@ -2625,12 +2708,11 @@
         ctx.textAlign = align;
         ctx.lineWidth = Math.max(2, fontPx / 4);
         ctx.strokeStyle = "rgba(255,255,255,0.92)";
-        ctx.strokeText(fmtArea(t.area), 0, 0);
+        ctx.strokeText(fmtArea(td.area), 0, 0);
         ctx.fillStyle = LINE_COLORS[d.family];
-        ctx.fillText(fmtArea(t.area), 0, 0);
+        ctx.fillText(fmtArea(td.area), 0, 0);
         ctx.restore();
       }
-      const start = state.diagonals.get(state.start);
       if (start && start.pieces.length) {
         for (const piece of start.pieces) drawLine(piece, LINE_COLORS[start.family], 2.4 * lineW);
         if (start.end) drawArrow(start.end, LINE_COLORS[start.family], 8);
@@ -2648,15 +2730,15 @@
       }
 
       // A label on each tree (row and place, or canopy), as chosen in Layers.
+      let nTreeLabels = 0;
       {
         const sel = $("layer-treelabels");
         const mode = sel ? sel.value : "both";
         // (sized to the tree spacing; left out where the trees are too close
         // together in the picture to read them)
-        const ds2 = (state.summary && state.summary.diagonal_settings) || {};
-        const spacingPx = (ds2.in_row_spacing_m || 6) * s;
-        const fontT = Math.round(Math.max(9, Math.min(30, 0.16 * spacingPx)));
-        if (mode !== "none" && spacingPx >= 55 && $("layer-crowns").checked) {
+        const spacingPx = inRowM * s;
+        const fontT = Math.round(Math.max(9, Math.min(30, 0.17 * spacingPx)));
+        if (mode !== "none" && spacingPx >= 45 && $("layer-crowns").checked) {
           ctx.font = `700 ${fontT}px system-ui, sans-serif`;
           ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.lineWidth = Math.max(2, fontT / 4); ctx.strokeStyle = "rgba(0,0,0,0.85)"; ctx.fillStyle = "#ffffff";
@@ -2665,6 +2747,7 @@
             const pt = treeLabelPoint(c);
             if (!pt) continue;
             const lines2 = treeLabelText(c, mode).split("\n");
+            nTreeLabels++;
             lines2.forEach((tx, k) => {
               const yy = Y(pt[1]) + (k - (lines2.length - 1) / 2) * fontT * 1.1;
               ctx.strokeText(tx, X(pt[0]), yy);
@@ -2675,53 +2758,44 @@
         }
       }
 
-      // Footer: title, legend, totals, start, scale bar.
-      const t = state.totals;
+      // Footer: title, legend, totals, start, scale bar (fu: sized to fit
+      // the width of the picture, so no line is cut off).
       const fy = Hmap;
       ctx.fillStyle = "#ffffff"; ctx.fillRect(0, fy, W, footer);
-      ctx.fillStyle = "#e3e7e4"; ctx.fillRect(0, fy, W, Math.max(1, unit));
-      const left = 24 * unit;
+      ctx.fillStyle = "#e3e7e4"; ctx.fillRect(0, fy, W, Math.max(1, fu));
+      const left = 24 * fu;
       ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
       ctx.fillStyle = "#16241c";
-      ctx.font = `700 ${Math.round(26 * unit)}px system-ui, sans-serif`;
-      ctx.fillText(`${state.name || "Pecan orchard"} · EVEN / ODD diagonal thinning`, left, fy + 38 * unit);
-      ctx.font = `500 ${Math.round(19 * unit)}px system-ui, sans-serif`;
-      const youngN = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /YOUNG_TREE/.test((c.props && c.props.review_flags) || "")).length;
-      const rows = [
-        [COLORS.EVEN, `EVEN (blue): ${fmtArea(t.fam.EVEN.area)} · ${fmtInt(t.fam.EVEN.count)} trees`],
-        [COLORS.ODD, `ODD (red): ${fmtArea(t.fam.ODD.area)} · ${fmtInt(t.fam.ODD.count)} trees`],
-        [null, `All: ${fmtArea(t.all.area)} · ${fmtInt(t.all.count)} trees${youngN ? ` (${fmtInt(youngN)} young)` : ""}${start ? ` · Thinning starts on ${dname(start.number)} (${start.family})` : ""}`],
-      ];
+      ctx.font = `700 ${Math.round(26 * fu)}px system-ui, sans-serif`;
+      ctx.fillText(title, left, fy + 38 * fu);
+      ctx.font = `500 ${Math.round(19 * fu)}px system-ui, sans-serif`;
       rows.forEach(([colour, text], k) => {
-        const ty = fy + (72 + 28 * k) * unit;
+        const ty = fy + (72 + 28 * k) * fu;
         let tx = left;
-        if (colour) { ctx.fillStyle = colour; ctx.fillRect(tx, ty - 15 * unit, 16 * unit, 16 * unit); tx += 24 * unit; }
+        if (colour) { ctx.fillStyle = colour; ctx.fillRect(tx, ty - 15 * fu, 16 * fu, 16 * fu); tx += 24 * fu; }
         ctx.fillStyle = "#16241c";
         ctx.fillText(text, tx, ty);
       });
       // Scale bar in feet.
-      const targetM = Math.max(wM / 6, 10);
-      const ft = [50, 100, 200, 250, 500, 1000, 2000].reduce((b, v) => (Math.abs(v * 0.3048 - targetM) < Math.abs(b * 0.3048 - targetM) ? v : b), 100);
-      const barW = ft * 0.3048 * s;
-      const sx = W - barW - 30 * unit, sy = fy + 100 * unit;
+      const sx = W - barW - 30 * fu, sy = fy + 100 * fu;
       ctx.fillStyle = "#16241c";
-      ctx.fillRect(sx, sy, barW, 7 * unit);
+      ctx.fillRect(sx, sy, barW, 7 * fu);
       ctx.textAlign = "center";
-      ctx.font = `600 ${Math.round(18 * unit)}px system-ui, sans-serif`;
-      ctx.fillText(`${fmtInt(ft)} ft`, sx + barW / 2, sy - 10 * unit);
-      ctx.font = `500 ${Math.round(14 * unit)}px system-ui, sans-serif`;
+      ctx.font = `600 ${Math.round(18 * fu)}px system-ui, sans-serif`;
+      ctx.fillText(`${fmtInt(ft)} ft`, sx + barW / 2, sy - 10 * fu);
+      ctx.font = `500 ${Math.round(14 * fu)}px system-ui, sans-serif`;
       ctx.fillStyle = "#5e6a63";
-      if ((state.empties || []).length) {
+      if (note) {
         ctx.textAlign = "left";
-        ctx.fillText("Dashed patch = missing tree, in the colour of its planting place (the diagonal goes on through it).", left, fy + 156 * unit);
+        ctx.fillText(note, left, fy + 156 * fu);
       }
       ctx.textAlign = "right";
-      ctx.fillText(`North up · ${new Date().toISOString().slice(0, 10)} · emmanueldashboard.github.io`, W - 30 * unit, fy + 156 * unit);
+      ctx.fillText(north, W - 30 * fu, fy + 156 * fu);
 
-      const blob = await canvasBlob(canvas);
-      await download(fileBase() + "_thinning_map.jpg", blob, "image/jpeg");
-    } finally {
-      setLoading("");
+      const out = await canvasBlob(canvas, "image/jpeg", W * (Hmap + footer) > 40e6 ? 0.86 : 0.92);
+      // (what the picture says, for the check that downloads match the screen)
+      state.lastExport = Object.assign(state.lastExport || {}, { map: { title, rows: rows.map((r) => r[1]), treeLabels: nTreeLabels, width: W, height: Hmap + footer, sharp: big } });
+      return out;
     }
   }
 
@@ -2773,6 +2847,7 @@
     const smaller = vals[1] <= vals[0] ? "ODD" : "EVEN";
     ctx.font = "500 24px system-ui, sans-serif"; ctx.fillStyle = "#16241c";
     ctx.fillText(`All: ${fmtInt(total)} ft² · ${fmtInt(t.all.count)} trees · difference ${fmtInt(Math.abs(vals[0] - vals[1]))} ft² · smaller canopy: ${smaller}`, W / 2, base + 100);
+    state.lastExport = Object.assign(state.lastExport || {}, { chart: { even: `${fmtInt(vals[0])} ft²`, odd: `${fmtInt(vals[1])} ft²`, evenN: fmtInt(t.fam.EVEN.count), oddN: fmtInt(t.fam.ODD.count), all: `${fmtInt(total)} ft²`, allN: fmtInt(t.all.count) } });
     ctx.fillStyle = "#5e6a63"; ctx.font = "500 20px system-ui, sans-serif";
     ctx.fillText(`Thinning starts on ${dname(state.start)} (${family(state.start)}) · emmanueldashboard.github.io · ${new Date().toISOString().slice(0, 10)}`, W / 2, base + 145);
     await download(fileBase() + "_EVEN_vs_ODD_total.jpg", await canvasBlob(canvas), "image/jpeg");

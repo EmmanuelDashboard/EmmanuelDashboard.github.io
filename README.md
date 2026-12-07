@@ -65,9 +65,10 @@ Undo and redo with <kbd>Ctrl</kbd>+<kbd>Z</kbd> and <kbd>Ctrl</kbd>+<kbd>Y</kbd>
 ## Export
 
 - **Trees to remove (CSV with GPS)**, for the field crew (canopy in ft², height in ft, young trees marked).
-- **Result map image (JPG):** the whole field with crowns, diagonals, the start line, canopy (ft²) per line and the totals.
+- **Result map image (JPG):** the whole field as on the screen (all of the drone image, also rows not analysed) with crowns, diagonals, the start line, canopy (ft²) per line and the totals. With a label on each tree (Layers, *Label on each tree*), the picture is made sharp enough to read every tree's row, place and ft² when you zoom in (about 70 pixels from tree to tree, up to 100 million pixels; if the browser cannot make it that large, it is made smaller without the tree labels). The footer text is sized to fit the picture's width, and the canopy written past each line's end stays inside the picture.
 - **EVEN vs ODD total chart (JPG).**- **Canopy per diagonal (CSV, ft²):** one row per diagonal, then the EVEN, ODD and ALL totals at the end.
-- **Crowns table (CSV)** and **corrected crowns (GeoJSON, WGS84)**, for GIS software.
+- **Crowns table (CSV)** and **corrected crowns (GeoJSON, WGS84)**, for GIS software. The crowns table has one row per crown on the map: its diagonal and colour, its row and place and the label written on it (R12 P54 / 1,234 ft²), canopy in ft², pecan or not, height, young tree, off grid, and the GPS position of the crown's middle (the same position as in the trees-to-remove list).
+- **Every download matches the screen.** All exports are made from the same results the dashboard shows: the trees to remove are the trees and canopy of the thinning plan, the canopy per diagonal is the diagonal table, the crowns table and GeoJSON hold every crown on the map with the same colours, rows, places and areas, and the map and the EVEN vs ODD chart carry the totals of the tiles. Corrections made on the map (moved, merged, "not a pecan") are in every download made after them.
 - **Corrections log (CSV).**
 - **Print / save the map as PDF.**
 
