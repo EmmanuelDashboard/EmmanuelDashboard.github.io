@@ -4532,9 +4532,6 @@
           const [p, q] = pos[t];
           takenPlace.add(p + "," + q);
           recvAt.set(to + "," + q, t);
-          if (!cutV.has(num)) cutV.set(num, []);
-          const xy = spotOnGrid(p, q);
-          cutV.get(num).push(xy ? V(xy) : V(mids[t]));
           diagonal[t] = to;
           diagOfLabel[t + 1] = to;
           moved++;
@@ -4700,6 +4697,47 @@
         }
         return out;
       };
+      // (blocks thinned before) the lines that have a tree in a row, at its
+      // place: a line without a tree there runs between them, in the order
+      // of the lines (evenly spaced in the open ground between the trees)
+      const fixedRow = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t] && zoneRows.has(pos[t][1])) {
+        const r = pos[t][1], xyT = spotOnGrid(pos[t][0], r);
+        if (!xyT) continue;
+        if (!fixedRow.has(r)) fixedRow.set(r, []);
+        fixedRow.get(r).push([diagonal[t], U(xyT), t]);
+      }
+      for (const L2 of fixedRow.values()) L2.sort((x, y) => x[0] - y[0]);
+      // (in the open ground: along the row line, the widest stretch without
+      // canopy between the two crowns; the lines without a tree there are
+      // spread evenly over it; where the crowns touch, at the place they meet)
+      const freeU = (num, r, vRow) => {
+        const L2 = fixedRow.get(r);
+        if (!L2) return null;
+        let lo = null, hi = null;
+        for (const e of L2) {
+          if (e[0] < num && (!lo || e[0] > lo[0])) lo = e;
+          if (e[0] > num && (!hi || e[0] < hi[0])) hi = e;
+        }
+        if (!lo || !hi || hi[0] - lo[0] > 8) return null;
+        const frac = (num - lo[0]) / (hi[0] - lo[0]);
+        const dirU = hi[1] >= lo[1] ? 1 : -1, span = Math.abs(hi[1] - lo[1]);
+        const st = Math.max(pixel / 2, 0.1);
+        let best = null, run = null, lastLo = 0, firstHi = span;
+        for (let s = 0; s <= span; s += st) {
+          const [x, y] = toXY(lo[1] + dirU * s, vRow);
+          const l = labelAt(x, y);
+          if (l === lo[2] + 1) lastLo = s;
+          if (l === hi[2] + 1 && firstHi === span) firstHi = s;
+          if (l > 0) { if (run && (!best || run[1] - run[0] > best[1] - best[0])) best = run; run = null; }
+          else if (!run) run = [s, s]; else run[1] = s;
+        }
+        if (run && (!best || run[1] - run[0] > best[1] - best[0])) best = run;
+        let a0, a1;
+        if (best && best[1] - best[0] >= 0.3) { a0 = best[0]; a1 = best[1]; }
+        else { const m = (Math.min(lastLo, firstHi) + Math.max(lastLo, firstHi)) / 2; a0 = m - 0.15; a1 = m + 0.15; }
+        return lo[1] + dirU * (a0 + (a1 - a0) * frac);
+      };
       for (const num of numsS) {
         const k = first - (num - 1) * sign;
         const ks = [], spots = [];
@@ -4707,10 +4745,11 @@
           const p = (k + r * stepDir[0]) * stepDir[1];
           const xy = spotOnGrid(p, r);
           if (!xy) continue;
-          // (a block thinned before: the tree of this place moved to the next
-          // line - this line is cut in this row; or this line takes the tree
-          // of the next place - it bends over to it, its gate is that tree)
-          if (takenPlace.has(p + "," + r)) { spots.push({ u: U(xy), v: V(xy) }); continue; }
+          // (a block thinned before: this line takes the tree of the next
+          // place - it bends over to it, its gate is that tree; or it has no
+          // tree of its colour in this row - it runs on unbroken through the
+          // open ground between the trees, in the order of the lines, between
+          // the lines that do have a tree here)
           {
             const rc = recvAt.get(num + "," + r);
             if (rc !== undefined && aliveAll[rc]) {
@@ -4718,6 +4757,14 @@
               spots.push({ u: U(xy), v: V(xy) });
               ks.push({ u: U(xy2), v: V(xy2), su: U(xy2), sv: V(xy2), t: rc });
               continue;
+            }
+            const inZone = (zoneRows.get(r) || []).some((s) => p >= s.lo - 1 && p <= s.hi + 1);
+            const own = siteT.get(p + "," + r);
+            if (inZone && (takenPlace.has(p + "," + r) || own === undefined || diagonal[own] !== num)) {
+              const fu = freeU(num, r, V(xy));
+              spots.push({ u: U(xy), v: V(xy) });
+              if (fu !== null) { ks.push({ u: fu, v: V(xy), su: fu, sv: V(xy), t: undefined, free: true }); continue; }
+              if (takenPlace.has(p + "," + r)) continue;
             }
           }
           // over the top of its own tree (the middle of the crown); where the
@@ -4810,6 +4857,9 @@
           // the diagonal is that straight line; elsewhere it bends only where
           // it must, and only as much as it must.
           const gates = ks.map((kk) => {
+            // (a line passing between the trees of a block thinned before: a
+            // narrow gate, so the lines sharing the open ground stay in order)
+            if (kk.free) return { v: kk.sv, lo: kk.su - 0.03 * inRow - ref(kk.sv), hi: kk.su + 0.03 * inRow - ref(kk.sv), m: 0.03 * inRow };
             const core = kk.t === undefined ? null : coreNear(kk.t, kk.su, kk.sv, B0);
             if (!core) return { v: kk.sv, lo: kk.su - 0.2 * inRow - ref(kk.sv), hi: kk.su + 0.2 * inRow - ref(kk.sv), m: 0.2 * inRow };
             // (through the inner part of the crown: at least 45 % of the way
@@ -5967,6 +6017,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07g",
+    VERSION: "2026-12-07h",
   };
 })();

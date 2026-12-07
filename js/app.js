@@ -271,7 +271,8 @@
       select: L.layerGroup(),
       draw: L.layerGroup(),
     };
-    for (const key of ["image", "crowns", "labels", "treeLabels", "missing", "start", "select", "draw"]) layers[key].addTo(map);
+    // (missing trees: shown only when switched on in Layers)
+    for (const key of ["image", "crowns", "labels", "treeLabels", "start", "select", "draw"]) layers[key].addTo(map);
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].addTo(map); layers.arrows[f].addTo(map); }
 
     L.control.scale({ imperial: true, metric: false, position: "bottomleft", maxWidth: 160 }).addTo(map);
@@ -1749,11 +1750,11 @@
       : [null, "No row positions in these results (older notebook version).", ""]);
     // blocks thinned before: the trees still standing alternate along the row
     const tb = ds.thinned_before;
-    if (tb && tb.trees_in_blocks_thinned_before) items.push([true, `Blocks thinned before (every second tree already taken out): ${fmtInt(tb.trees_in_blocks_thinned_before)} trees in ${fmtInt(tb.rows_with_blocks_thinned_before)} rows. There the trees still standing alternate along the row, red, blue, red ... Every diagonal keeps one colour from the beginning of the field to its end: a tree whose colour changed is on the next diagonal of its colour, which bends over to it (a gentle wave); the line it left is not drawn across that row.${rc.edgeInfo ? ` Where such a block meets a full row, ${fmtInt(rc.edgeInfo)} neighbouring trees share a colour (the two ways of alternating meet there).` : ""}`, ""]);
+    if (tb && tb.trees_in_blocks_thinned_before) items.push([true, `Blocks thinned before (every second tree already taken out): ${fmtInt(tb.trees_in_blocks_thinned_before)} trees in ${fmtInt(tb.rows_with_blocks_thinned_before)} rows. There the trees still standing alternate along the row, red, blue, red ... Every diagonal keeps one colour from the beginning of the field to its end: a tree whose colour changed is on the next diagonal of its colour, which bends over to it (a gentle wave); a line with no tree of its colour in that row runs on unbroken through the open ground between the crowns. Every line is connected from the beginning to the end, and lines never cross.${rc.edgeInfo ? ` Where such a block meets a full row, ${fmtInt(rc.edgeInfo)} neighbouring trees share a colour (the two ways of alternating meet there).` : ""}`, ""]);
     // trees standing nearly halfway between two places: for a look in the field
     state.checkPlaces = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /CHECK_PLACE/.test((c.props && c.props.review_flags) || "")).map((c) => c.id);
     if (state.checkPlaces.length) items.push([null, `${fmtInt(state.checkPlaces.length)} tree${state.checkPlaces.length === 1 ? " stands" : "s stand"} nearly halfway between two planting places (crown middle almost half a place off): from the image the trunk may be on either place. Check ${state.checkPlaces.length === 1 ? "it" : "them"} in the field; if one stands on the next place, move it to the next diagonal with ‹ ›.`, "Check"]);
-    if ((state.empties || []).length) items.push([true, `${fmtInt(state.empties.length)} missing trees (empty planting places inside the planted rows, by the design spacing) are marked with a red dot; the diagonal of each goes on straight through it. Places emptied by an earlier thinning are not marked. Export: Missing trees (CSV with GPS) for replanting.`, ""]);
+    if ((state.empties || []).length) items.push([true, `${fmtInt(state.empties.length)} missing trees (empty planting places inside the planted rows, by the design spacing) can be shown as red dots (Layers: Missing trees, off unless switched on); the diagonal of each goes on through it. Places emptied by an earlier thinning are not counted. Export: Missing trees (CSV with GPS) for replanting.`, ""]);
     if (Number.isFinite(ds.grid_position_slips) && ds.grid_pairs_checked) {
       const ok = ds.grid_position_slips <= 0.06 * ds.grid_pairs_checked;
       items.push([ok ? true : null, `Planting grid: ${fmtInt(ds.grid_pairs_checked - ds.grid_position_slips)} of ${fmtInt(ds.grid_pairs_checked)} crowns are centred on their own planting place${ds.grid_position_slips ? ` (${fmtInt(ds.grid_position_slips)} large or merged crowns lean onto the next place)` : ""}.`, ""]);
