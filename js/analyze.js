@@ -3740,6 +3740,59 @@
       }
     }
 
+    // Grass taken in at the edge of a crown (the grower: "you are including
+    // the vegetation, grass near the canopy"). Beside a tall tree the
+    // elevation model is smooth, so the grass next to it reads 1 to 5 m
+    // high. A pixel is grass, not this tree, when it is BOTH low for this
+    // tree (under 35 % of its top) AND lighter than the tree's own leaves
+    // (above the 90 % brightest of its high part). Only such ground joined
+    // to the crown's outer edge is taken off, from the outside in: a light
+    // patch inside a crown (sunlit leaves) is never cut.
+    let grassTrim = null;
+    if (chm && opts.grassTrim !== false) {
+      const cnt = new Int32Array(total + 2);
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l > 0 && l <= total) cnt[l + 1]++; }
+      for (let l = 1; l <= total + 1; l++) cnt[l] += cnt[l - 1];
+      const at = new Int32Array(cnt[total + 1]), fillAt = cnt.slice();
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l > 0 && l <= total) at[fillAt[l]++] = i; }
+      const lumaAt2 = (i) => 0.299 * rgba[4 * i] + 0.587 * rgba[4 * i + 1] + 0.114 * rgba[4 * i + 2];
+      let cutPx = 0, crownsCut = 0;
+      for (let l = 1; l <= total; l++) {
+        const s0 = cnt[l], s1 = cnt[l + 1];
+        if (s1 - s0 < 20) continue;
+        const hv = new Float32Array(s1 - s0);
+        for (let k = s0; k < s1; k++) { const v = chm[at[k]]; hv[k - s0] = Number.isFinite(v) ? v : 0; }
+        const top = percentile(Array.from(hv), 99);
+        if (!(top >= 4)) continue;
+        const coreL = [];
+        for (let k = s0; k < s1; k++) if (hv[k - s0] >= 0.6 * top) coreL.push(lumaAt2(at[k]));
+        if (coreL.length < 10) continue;
+        const lim = percentile(coreL, 90);
+        const cand = new Set();
+        for (let k = s0; k < s1; k++) if (hv[k - s0] < 0.35 * top && lumaAt2(at[k]) > lim) cand.add(at[k]);
+        if (!cand.size) continue;
+        // from the outside in
+        const stack = [];
+        for (const i of cand) {
+          const x = i % w, y = (i / w) | 0;
+          if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || labels[i - 1] !== l || labels[i + 1] !== l || labels[i - w] !== l || labels[i + w] !== l) stack.push(i);
+        }
+        const take = new Set(stack);
+        while (stack.length) {
+          const i = stack.pop(), x = i % w;
+          for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
+            if (j < 0 || j >= n || take.has(j) || !cand.has(j)) continue;
+            take.add(j); stack.push(j);
+          }
+        }
+        // (never more than a third of a crown: then it is no grass edge)
+        if (!take.size || take.size > (s1 - s0) / 3) continue;
+        for (const i of take) { labels[i] = 0; mask[i] = 0; }
+        cutPx += take.size; crownsCut++;
+      }
+      grassTrim = { crowns: crownsCut, grass_removed_m2: cutPx * area };
+    }
+
     // Crown boxes and areas (after merges and splits).
     const area2 = new Float64Array(total + 1), box = Array.from({ length: total + 1 }, () => [Infinity, Infinity, -Infinity, -Infinity]);
     const sumCX = new Float64Array(total + 1), sumCY = new Float64Array(total + 1);
@@ -5398,6 +5451,184 @@
       lines.set(number, i1 > i0 ? [pts2.slice(i0, i1 + 1)] : []);
     }
 
+    // Colours (the grower's choice, 2026-12-07: keep the diagonals). Every
+    // tree has the colour of its planting place: each diagonal line is one
+    // colour, the trees straight across a row always differ, and a line runs
+    // on through the place of a missing tree (the two trees either side of
+    // ONE missing tree share a colour). Blocks thinned before are the
+    // exception: where an earlier thinning already took out every second
+    // tree of a row (b . b . b), the trees still standing are the planting
+    // grid now, and they alternate along the row, red, blue, red ... (the
+    // diagonals through them alternate in colour). The lines never move: a
+    // line has the colour of the crowns it passes through and changes colour
+    // only in the open ground between two of its trees that differ.
+    let rowRule = null;
+    const thinnedT = new Uint8Array(total);
+    if (latticeMode && latticeInfo && opts.thinnedBlocks !== false) {
+      const rowsT = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t] && diagonal[t]) {
+        const q = pos[t][1];
+        if (!rowsT.has(q)) rowsT.set(q, []);
+        rowsT.get(q).push(t);
+      }
+      // stretches: trees every 2nd place (a step of 4 = one of them missing
+      // too), at least 4 trees with at least 3 steps of 2
+      const stretches = [];
+      for (const [q, list] of rowsT) {
+        list.sort((x, y) => pos[x][0] - pos[y][0]);
+        let run = [list[0]];
+        const close = () => {
+          let twos = 0;
+          for (let k = 1; k < run.length; k++) if (pos[run[k]][0] - pos[run[k - 1]][0] === 2) twos++;
+          if (run.length >= 4 && twos >= 3) stretches.push({ q, lo: pos[run[0]][0], hi: pos[run[run.length - 1]][0], trees: run.slice(), comp: -1, par: Math.abs(diagonal[run[0]]) % 2 });
+        };
+        for (let k = 1; k < list.length; k++) {
+          const st = pos[list[k]][0] - pos[run[run.length - 1]][0];
+          if (st === 2 || st === 4) run.push(list[k]);
+          else { close(); run = [list[k]]; }
+        }
+        close();
+      }
+      let nComp = 0, moved = 0, edgeRow = 0, edgeAcross = 0, colourChanges = 0, OFF = 0;
+      if (stretches.length) {
+        // blocks: stretches in neighbouring rows that overlap along the row
+        // and had the same trees taken out (the same parity)
+        for (let i = 0; i < stretches.length; i++) {
+          if (stretches[i].comp >= 0) continue;
+          stretches[i].comp = nComp;
+          const stack = [i];
+          while (stack.length) {
+            const s = stretches[stack.pop()];
+            for (let j = 0; j < stretches.length; j++) {
+              const o = stretches[j];
+              if (o.comp >= 0 || o.par !== s.par || Math.abs(o.q - s.q) !== 1 || o.lo > s.hi + 1 || o.hi < s.lo - 1) continue;
+              o.comp = nComp;
+              stack.push(j);
+            }
+          }
+          nComp++;
+        }
+        const compOf = new Map();
+        for (const s of stretches) for (const t of s.trees) { thinnedT[t] = 1; compOf.set(t, s.comp); }
+        const fl2 = (d) => Math.floor(d / 2);
+        const siteAll = new Map();
+        for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) siteAll.set(pos[t][0] + "," + pos[t][1], t);
+        // each block's way of alternating: the one that meets the full rows
+        // around it with the fewest same-colour neighbours (along the row
+        // counts most), then the one that keeps most trees their colour
+        const cost = Array.from({ length: nComp }, () => [0, 0]);
+        const keep = Array.from({ length: nComp }, () => [0, 0]);
+        for (let t = 0; t < total; t++) {
+          if (!thinnedT[t]) continue;
+          const cp = compOf.get(t), [p, q] = pos[t];
+          for (const cc of [0, 1]) if ((fl2(diagonal[t]) + cc) % 2 === Math.abs(diagonal[t]) % 2) keep[cp][cc]++;
+          for (const [dp, dq, wgt] of [[-1, 0, 10], [1, 0, 10], [0, -1, 1], [0, 1, 1]]) {
+            const s = siteAll.get((p + dp) + "," + (q + dq));
+            if (s === undefined || thinnedT[s]) continue;
+            for (const cc of [0, 1]) if ((fl2(diagonal[t]) + cc) % 2 === Math.abs(diagonal[s]) % 2) cost[cp][cc] += wgt;
+          }
+        }
+        const cOf = cost.map((c, k) => (c[0] < c[1] || (c[0] === c[1] && keep[k][0] >= keep[k][1]) ? 0 : 1));
+        // numbers: a tree keeps its line's number where it has its line's
+        // colour; otherwise it takes the line's number for the other colour
+        // (the number + OFF, OFF odd, after all the field's numbers)
+        let maxNum = 0;
+        for (const num of lines.keys()) maxNum = Math.max(maxNum, num);
+        for (let t = 0; t < total; t++) maxNum = Math.max(maxNum, diagonal[t]);
+        OFF = mod2(maxNum + 1) === 1 ? maxNum + 1 : maxNum + 2;
+        const origDiag = Int32Array.from(diagonal);
+        for (let t = 0; t < total; t++) {
+          if (!thinnedT[t]) continue;
+          const col = (fl2(origDiag[t]) + cOf[compOf.get(t)]) % 2;
+          if (col !== Math.abs(origDiag[t]) % 2) { diagonal[t] = origDiag[t] + OFF; diagOfLabel[t + 1] = diagonal[t]; moved++; }
+        }
+        // the lines: each straight line unbroken; inside a crown of one of
+        // its trees it has that tree's colour; between two of its trees that
+        // differ it changes colour in the open ground between their crowns
+        const proj = (p) => p[0] * dir[0] + p[1] * dir[1];
+        const onLine = new Map();
+        for (let t = 0; t < total; t++) {
+          if (!aliveAll[t] || !(pos[t] || preAssigned[t]) || !origDiag[t]) continue;
+          if (!onLine.has(origDiag[t])) onLine.set(origDiag[t], []);
+          onLine.get(origDiag[t]).push([proj(mids[t]), diagonal[t], t + 1]);
+        }
+        for (const list of onLine.values()) list.sort((x, y) => x[0] - y[0]);
+        const newLines = new Map();
+        const add = (num, seg) => { if (!newLines.has(num)) newLines.set(num, []); newLines.get(num).push(seg); };
+        for (const [num, list] of lines) {
+          const trees = onLine.get(num);
+          for (const piece of list) {
+            if (piece.length < 2) continue;
+            if (!trees || !trees.length || trees.every((tr) => tr[1] === num)) { add(num, piece); continue; }
+            const ownNum = new Map(trees.map((tr) => [tr[2], tr[1]]));
+            const target = piece.map(([x, y]) => {
+              const l = labelAt(x, y);
+              return l > 0 && ownNum.has(l) ? ownNum.get(l) : null;
+            });
+            const nearestAlong = (s) => {
+              let lo = 0, hi = trees.length - 1;
+              while (lo < hi) { const mid = (lo + hi) >> 1; if (trees[mid][0] < s) lo = mid + 1; else hi = mid; }
+              return lo > 0 && Math.abs(trees[lo - 1][0] - s) < Math.abs(trees[lo][0] - s) ? trees[lo - 1][1] : trees[lo][1];
+            };
+            const known = [];
+            for (let i = 0; i < piece.length; i++) if (target[i] !== null) known.push(i);
+            if (!known.length) { for (let i = 0; i < piece.length; i++) target[i] = nearestAlong(proj(piece[i])); }
+            else {
+              for (let i = 0; i < known[0]; i++) target[i] = target[known[0]];
+              for (let i = known[known.length - 1] + 1; i < piece.length; i++) target[i] = target[known[known.length - 1]];
+              for (let k = 0; k + 1 < known.length; k++) {
+                const i0 = known[k], i1 = known[k + 1];
+                if (i1 - i0 <= 1) continue;
+                const a0 = target[i0], a1 = target[i1];
+                const mid = Math.round((i0 + i1) / 2);
+                for (let i = i0 + 1; i < i1; i++) target[i] = a0 === a1 ? a0 : (i < mid ? a0 : a1);
+              }
+            }
+            let i0 = 0;
+            for (let i = 1; i <= piece.length; i++) {
+              if (i < piece.length && target[i] === target[i0]) continue;
+              const seg = piece.slice(i0 > 0 ? i0 - 1 : 0, i);
+              if (seg.length > 1) add(target[i0], seg);
+              if (i < piece.length) colourChanges++;
+              i0 = i;
+            }
+          }
+        }
+        byDiag.clear();
+        for (let t = 0; t < total; t++) if (aliveAll[t] && (pos[t] || preAssigned[t])) {
+          if (!byDiag.has(diagonal[t])) byDiag.set(diagonal[t], []);
+          byDiag.get(diagonal[t]).push(t);
+        }
+        lines.clear();
+        for (const [num, pcs] of newLines) if (byDiag.has(num) && pcs.length) lines.set(num, pcs);
+        for (const num of byDiag.keys()) if (!lines.has(num)) lines.set(num, []);
+        // same colours left where a block meets full rows
+        for (let t = 0; t < total; t++) {
+          if (!thinnedT[t]) continue;
+          const [p, q] = pos[t];
+          for (const dp of [1, -1]) {
+            const s = siteAll.get((p + dp) + "," + q);
+            if (s !== undefined && !thinnedT[s] && Math.abs(diagonal[s]) % 2 === Math.abs(diagonal[t]) % 2) edgeRow++;
+          }
+          for (const dq of [1, -1]) {
+            const s = siteAll.get(p + "," + (q + dq));
+            if (s !== undefined && !thinnedT[s] && Math.abs(diagonal[s]) % 2 === Math.abs(diagonal[t]) % 2) edgeAcross++;
+          }
+        }
+      }
+      rowRule = {
+        rule: "colour of the planting place (diagonals kept); blocks thinned before alternate along the row",
+        trees_in_blocks_thinned_before: stretches.reduce((sum, s) => sum + s.trees.length, 0),
+        rows_with_blocks_thinned_before: new Set(stretches.map((s) => s.q)).size,
+        blocks_thinned_before: nComp,
+        trees_changing_colour: moved,
+        same_colour_along_row_where_a_block_meets_a_full_row: edgeRow,
+        same_colour_across_row_where_a_block_meets_a_full_row: edgeAcross,
+        line_colour_changes: colourChanges,
+        other_colour_numbers_from: OFF ? OFF + 1 : null,
+      };
+    }
+
     // Off-grid crowns take the diagonal whose line runs through them.
     const hits = new Map();
     for (const [number, list] of lines) for (const piece of list) for (const [x, y] of piece) {
@@ -5642,6 +5873,7 @@
       if (pieces[t] > 1) flags.push("MERGED_SPLIT_CROWN");
       if (alt.moved[t]) flags.push("MOVED_ACROSS_GAP");
       if (checkPlace[t]) flags.push("CHECK_PLACE");
+      if (thinnedT[t]) flags.push("THINNED_BEFORE");
       const hgt = heights && heights[t + 1];
       crowns.push({
         id: "C" + String(t + 1).padStart(5, "0"),
@@ -5699,6 +5931,8 @@
         young_on_strip_check: youngStrip,
         young_flat_patches_not_counted: youngFlat,
         not_pecan_off_grid: notPecan,
+        thinned_before: rowRule,
+        grass_at_crown_edges: grassTrim,
         young_slivers_of_big_crowns_not_counted: youngSliver,
         young_tiny_without_height_not_counted: youngTiny,
         young_full_resolution: fineSearch && {
@@ -5753,6 +5987,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07e",
+    VERSION: "2026-12-07f",
   };
 })();

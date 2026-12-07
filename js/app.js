@@ -1667,21 +1667,36 @@
     // Trees on NEIGHBOURING planting positions of a row must differ (the
     // colours come from the planting positions: across a missing tree the
     // two trees either side of the gap have the same colour by design).
-    const byPlace = (state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.colour_rule) === "planting_position";
-    let pairs = 0, acrossPairs = 0;
+    const rule = state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.colour_rule;
+    const byPlace = rule === "planting_position";
+    // (the grower's rule: from one crown to the next along the row, also
+    // across one missing tree; a wider gap starts a new part of the row)
+    const byRow = rule === "row_alternation";
+    let pairs = 0, acrossPairs = 0, edgeInfo = 0;
     const bad = [], acrossBad = [];
+    // (blocks thinned before: their trees stand every 2nd place and
+    // alternate from one to the next)
+    const thin = (c) => /THINNED_BEFORE/.test((c.props && c.props.review_flags) || "");
     for (const list of rows.values()) {
       list.sort((x, y) => x[0] - y[0]);
       for (let i = 1; i < list.length; i++) {
-        if (byPlace && list[i][0] - list[i - 1][0] !== 1) continue;
+        const gap = list[i][0] - list[i - 1][0];
+        const a = list[i - 1][1], b = list[i][1];
+        const bothThin = thin(a) && thin(b);
+        if (byPlace && gap !== 1 && !(gap === 2 && bothThin)) continue;
+        if (byRow && gap > 2) continue;
+        const same = family(b.diagonal) === family(a.diagonal);
+        // (where a block thinned before meets a full row the two ways of
+        // alternating meet: information, not a mistake)
+        if (byPlace && gap === 1 && thin(a) !== thin(b)) { if (same) edgeInfo++; continue; }
         pairs++;
-        if (family(list[i][1].diagonal) === family(list[i - 1][1].diagonal)) bad.push([list[i - 1][1], list[i][1]]);
+        if (same) bad.push([a, b]);
       }
     }
     // Straight across a row (same place in the next row): opposite colours
     // with the true diagonal.
     const style = state.summary && state.summary.diagonal_settings && state.summary.diagonal_settings.diagonal_style;
-    if (byPlace && style === "true") {
+    if ((byPlace || byRow) && style === "true") {
       const at = new Map();
       for (const [key, list] of rows) for (const [k, c] of list) at.set(key + ":" + k, c);
       for (const [key, list] of rows) {
@@ -1689,12 +1704,17 @@
         for (const [k, c] of list) {
           const o = at.get(b + ":" + (Number(r) + 1) + ":" + k);
           if (!o) continue;
+          if (byPlace && (thin(o) || thin(c))) { if (family(o.diagonal) === family(c.diagonal)) edgeInfo++; continue; }
           acrossPairs++;
           if (family(o.diagonal) === family(c.diagonal)) acrossBad.push([c, o]);
         }
       }
     }
-    return { pairs, bad: bad.concat(acrossBad), rowBad: bad.length, acrossPairs, acrossBad: acrossBad.length };
+    // (with alternating rows, trees straight across may share a colour where
+    // a row changes step at a missing tree: shown as information, not as a
+    // mistake; along the rows every pair must differ)
+    if (byRow) return { pairs, bad, rowBad: bad.length, acrossPairs, acrossBad: 0, acrossSameInfo: acrossBad.length, byRow: true };
+    return { pairs, bad: bad.concat(acrossBad), rowBad: bad.length, acrossPairs, acrossBad: acrossBad.length, edgeInfo };
   }
 
   function fillChecks() {
@@ -1706,13 +1726,20 @@
     const offGrid = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /OFF_GRID/.test((c.props && c.props.review_flags) || "")).length;
     const items = [];
     const byPlace = ds.colour_rule === "planting_position";
-    items.push(rc.pairs
+    items.push(rc.pairs && rc.byRow
+      ? [rc.bad.length === 0, rc.bad.length === 0
+        ? `In every row the trees alternate from one crown to the next, red, blue, red ... (0 of ${fmtInt(rc.pairs)} neighbours share a colour), also across a missing tree and in blocks thinned before. The diagonal lines stay straight through the places of missing trees; each line has the colour of the crowns it passes through and changes colour only between two of its trees.${rc.acrossSameInfo ? ` Where a row changes step at a missing tree, ${fmtInt(rc.acrossSameInfo)} of ${fmtInt(rc.acrossPairs)} trees straight across the next row have the same colour (rows alternating tree by tree cannot also all differ across).` : ""}`
+        : `${rc.bad.length} neighbouring pair${rc.bad.length === 1 ? "" : "s"} along the rows share a colour (of ${fmtInt(rc.pairs)}).`, rc.bad.length ? "Show" : ""]
+      : rc.pairs
       ? [rc.bad.length === 0, rc.bad.length === 0
         ? (byPlace
           ? `Colours follow the planting positions: trees on neighbouring places in a row differ (0 of ${fmtInt(rc.pairs)})${rc.acrossPairs ? `, and so do trees straight across a row (0 of ${fmtInt(rc.acrossPairs)})` : ""}. A diagonal runs on through a missing tree.`
           : `Blue / red alternate along every row: 0 of ${fmtInt(rc.pairs)} neighbours share a colour.`)
         : `${rc.bad.length} neighbouring pair${rc.bad.length === 1 ? "" : "s"} share a colour (${rc.rowBad || 0} along rows of ${fmtInt(rc.pairs)}, ${rc.acrossBad || 0} across rows).`, rc.bad.length ? "Show" : ""]
       : [null, "No row positions in these results (older notebook version).", ""]);
+    // blocks thinned before: the trees still standing alternate along the row
+    const tb = ds.thinned_before;
+    if (tb && tb.trees_in_blocks_thinned_before) items.push([true, `Blocks thinned before (every second tree already taken out): ${fmtInt(tb.trees_in_blocks_thinned_before)} trees in ${fmtInt(tb.rows_with_blocks_thinned_before)} rows. There the trees still standing alternate along the row, red, blue, red ..., and the straight diagonals through them alternate in colour; a line has the colour of the crowns it passes through.${rc.edgeInfo ? ` Where such a block meets a full row, ${fmtInt(rc.edgeInfo)} neighbouring trees share a colour (the two ways of alternating meet there).` : ""}`, ""]);
     // trees standing nearly halfway between two places: for a look in the field
     state.checkPlaces = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /CHECK_PLACE/.test((c.props && c.props.review_flags) || "")).map((c) => c.id);
     if (state.checkPlaces.length) items.push([null, `${fmtInt(state.checkPlaces.length)} tree${state.checkPlaces.length === 1 ? " stands" : "s stand"} nearly halfway between two planting places (crown middle almost half a place off): from the image the trunk may be on either place. Check ${state.checkPlaces.length === 1 ? "it" : "them"} in the field; if one stands on the next place, move it to the next diagonal with ‹ ›.`, "Check"]);
@@ -1770,6 +1797,8 @@
     }
     const shadow = s.segmentation && s.segmentation.cast_shadow;
     if (shadow && Number.isFinite(shadow.shadow_removed_m2)) items.push([true, `Cast shadow trimmed from crown edges: ${fmtArea(shadow.shadow_removed_m2)}.`, ""]);
+    const gt = ds.grass_at_crown_edges;
+    if (gt && gt.grass_removed_m2) items.push([true, `Grass at the crown edges not counted as canopy: ${fmtArea(gt.grass_removed_m2)} from ${fmtInt(gt.crowns)} crowns (ground low for its tree and lighter than the tree's own leaves, taken off from the outside in).`, ""]);
     $("checks-list").innerHTML = items.map(([ok, text, action]) =>
       `<li class="${ok === true ? "ok" : ok === false ? "warn" : "info"}"><span>${escapeHtml(text)}</span>${action ? ` <button type="button" class="link-btn" data-check="${action}">${action}</button>` : ""}</li>`).join("");
   }
