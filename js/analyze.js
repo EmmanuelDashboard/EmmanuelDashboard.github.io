@@ -1950,8 +1950,13 @@
         const p = Math.round(fu), q = Math.round(fv);
         if (p === pos[t][0] && q === pos[t][1]) continue;
         // (only to a neighbouring place along the row, and only when the
-        // middle is clearly there: more than 0.6 of a step from its own place)
-        if (q !== pos[t][1] || Math.abs(p - pos[t][0]) !== 1 || Math.abs(fu - pos[t][0]) < 0.6) continue;
+        // middle is clearly there: more than 0.6 of a step from its own place;
+        // from 0.5 when its top (over the trunk) stands on that place too)
+        const phT = phaseAt(pts[t][0], pts[t][1]);
+        const fuT = Ir[0][0] * pts[t][0] + Ir[0][1] * pts[t][1] - phT[0];
+        const clear = Math.abs(fu - pos[t][0]) >= 0.6 || (Math.abs(fu - pos[t][0]) > 0.5 && Math.round(fuT) === p);
+        if (opts.debugReplace) opts.debugReplace({ x: cxm, y: cym, own: pos[t], fu, fuT, p, q, clear, taken: taken.has(p + "," + q) });   // testing only
+        if (q !== pos[t][1] || Math.abs(p - pos[t][0]) !== 1 || !clear) continue;
         moves.push({ t, p, q, err: Math.abs(fu - p) });
       }
       moves.sort((x, y) => x.err - y.err);
@@ -2057,6 +2062,7 @@
       }
       const out = new Set();
       for (let k = 0; k < bw * bh; k++) if (lab[k] === 1) out.add((y0 + ((k / bw) | 0)) * w + x0 + (k % bw));
+      out.seed = (y0 + ((best / bw) | 0)) * w + x0 + (best % bw);   // its top (pixel)
       return out;
     };
     for (const t of [...site.values()]) {
@@ -2069,14 +2075,22 @@
         const right = site.get((i + gap + 1) + "," + j);
         for (let q = 1; q <= gap; q++) {
           const f = q / (gap + 1);
-          const spot = [pts[t][0] + f * (pts[right][0] - pts[t][0]), pts[t][1] + f * (pts[right][1] - pts[t][1])];
+          let spot = [pts[t][0] + f * (pts[right][0] - pts[t][0]), pts[t][1] + f * (pts[right][1] - pts[t][1])];
+          // (the planting place itself from the grid, row by row, where there
+          // is one: the neighbours' tops may lean half a place)
+          if (latticeInfo && phaseAt) {
+            let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+            for (let it = 0; it < 2; it++) { const uu = i + q + ph[0], vv = j + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+            if (xy && Math.hypot(xy[0] - spot[0], xy[1] - spot[1]) < 0.6 * inRow) spot = xy;
+          }
           const sc = Math.floor(spot[0] / pixel), sr = h - 1 - Math.floor(spot[1] / pixel);
           if (sc < 0 || sr < 0 || sc >= w || sr >= h) continue;
           const at = labels[sr * w + sc];
           const left = q === 1 ? t : null;
-          if (vacated.has((i + q) + "," + j)) continue;   // the tree moved off this place: no tree here
+          const why = opts.debugFill ? (r) => opts.debugFill({ x: spot[0], y: spot[1], why: r }) : () => {};   // testing only
+          if (vacated.has((i + q) + "," + j)) { why("vacated"); continue; }   // the tree moved off this place: no tree here
           const owners = [t + 1, right + 1].filter((l) => l === at);
-          if (!owners.length) continue;  // bare: missing tree
+          if (!owners.length) { why(at ? "canopy of another crown" : "bare"); continue; }  // bare: missing tree
           // The new crown is grown over the canopy (tree height, else how deep
           // inside the canopy) from its own highest point near the place,
           // against the neighbours grown from their tops: it meets them
@@ -2085,7 +2099,26 @@
           // neighbour (its branches), the new crown stays small and is not a
           // tree.
           const seen = growBetween(sr, sc, [t, right]);
-          if (!seen || seen.size < minArea) continue;
+          let small = !!seen && seen.size < minArea;
+          // (a smaller tree of its own between big neighbours, e.g. a replant:
+          // kept from 2 m² when its top stands at least 0.5 m above the dip
+          // toward each neighbour's top)
+          if (small && chm && seen.seed >= 0 && seen.size * area >= 2.0) {
+            const sx = seen.seed % w, sy = (seen.seed / w) | 0, sh = score[seen.seed];
+            let own = true;
+            for (const o of [t, right]) {
+              const ox = pts[o][0] / pixel - 0.5, oy = h - pts[o][1] / pixel - 0.5;
+              const steps = Math.max(1, Math.ceil(Math.hypot(ox - sx, oy - sy)));
+              let lo = Infinity;
+              for (let s2 = 0; s2 <= steps; s2++) {
+                const x = Math.round(sx + ((ox - sx) * s2) / steps), y = Math.round(sy + ((oy - sy) * s2) / steps);
+                if (x >= 0 && y >= 0 && x < w && y < h) lo = Math.min(lo, score[y * w + x]);
+              }
+              if (sh - lo < 0.5) own = false;
+            }
+            if (own) small = false;
+          }
+          if (!seen || small) { why(!seen ? "no own treetop" : "too small " + (seen.size * area).toFixed(1)); continue; }
           // A tree stands in its canopy: the place itself must be well inside
           // canopy (a sliver of a neighbour's crown at the edge of a gap, the
           // place itself on bare ground, is no tree).
@@ -2099,7 +2132,7 @@
               tot++;
               if (labels[yy * w + xx] > 0) cov++;
             }
-            if (cov < 0.9 * tot) { bareKept++; continue; }
+            if (cov < 0.9 * tot) { bareKept++; why("place not covered " + (cov / tot).toFixed(2)); continue; }
           }
           // With the DSM: only a tree of its own. Its canopy rises to its own
           // top, with a dip between it and the neighbour's top; canopy that
@@ -2149,7 +2182,7 @@
               }
               if (near) ownTop = false;
             }
-            if (!ownTop) { overhangKept++; continue; }
+            if (!ownTop) { overhangKept++; why("thinned family: no dip"); continue; }
           }
           const id = count + extra.length + 1;
           for (const u of seen) labels[u] = id;
@@ -3603,6 +3636,41 @@
       if (ci < 0 || ri < 0 || ci >= w || ri >= h || labels[ri * w + ci] !== l) return k;
       return [(cx + 0.5) * pixel, (h - cy - 0.5) * pixel];
     });
+
+    // A last look at where each tree stands, now that every crown has its
+    // final shape (hidden trees carved out of it, pieces joined): a crown
+    // whose middle lies more than 0.6 of a step from its place toward an
+    // EMPTY neighbouring place in its row (more than 0.5 when its top, over
+    // the trunk, stands there too) takes that place, and that place's colour.
+    let replacedLate = 0;
+    if (latticeInfo && phaseAt && opts.replaceByCentre !== false) {
+      const Ir = inv2(a, b);
+      const takenL = new Set();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) takenL.add(pos[t][0] + "," + pos[t][1]);
+      const movesL = [];
+      for (let t = 0; t < count; t++) {
+        if (!aliveAll[t] || !pos[t] || !area2[t + 1]) continue;
+        const cxm = (sumCX[t + 1] / area2[t + 1] + 0.5) * pixel, cym = (h - sumCY[t + 1] / area2[t + 1] - 0.5) * pixel;
+        const ph = phaseAt(cxm, cym);
+        const fu = Ir[0][0] * cxm + Ir[0][1] * cym - ph[0], fv = Ir[1][0] * cxm + Ir[1][1] * cym - ph[1];
+        const p = Math.round(fu), q = Math.round(fv);
+        if (q !== pos[t][1] || Math.abs(p - pos[t][0]) !== 1) continue;
+        const phT = phaseAt(pts[t][0], pts[t][1]);
+        const fuT = Ir[0][0] * pts[t][0] + Ir[0][1] * pts[t][1] - phT[0];
+        const off = Math.abs(fu - pos[t][0]);
+        if (!(off >= 0.6 || (off > 0.5 && Math.round(fuT) === p))) continue;
+        movesL.push({ t, p, q, err: Math.abs(fu - p) });
+      }
+      movesL.sort((x, y) => x.err - y.err);
+      for (const m of movesL) {
+        const key = m.p + "," + m.q;
+        if (takenL.has(key)) continue;
+        takenL.delete(pos[m.t][0] + "," + pos[m.t][1]);
+        takenL.add(key);
+        pos[m.t] = [m.p, m.q];
+        replacedLate++;
+      }
+    }
 
     // ---------------- diagonals
     await step("Drawing the EVEN / ODD diagonals …");
@@ -5123,6 +5191,7 @@
     // grid steps apart as their numbers say (along the row and across), so
     // no diagonal slips by a tree anywhere.
     let slipPairs = 0, slips = 0, acrossSame = 0, acrossPairs = 0;
+    const checkPlace = new Uint8Array(total);
     {
       const Ic = inv2(a, b);
       for (let t = 0; t < total; t++) {
@@ -5135,6 +5204,10 @@
           const fu = Ic[0][0] * mids[t][0] + Ic[0][1] * mids[t][1] - phM[0] - pos[t][0];
           const fv = Ic[1][0] * mids[t][0] + Ic[1][1] * mids[t][1] - phM[1] - pos[t][1];
           if (Math.abs(fu) > 0.5 || Math.abs(fv) > 0.5) slips++;
+          // (a crown whose middle is nearly halfway to the next place: from
+          // the image alone the trunk may stand on either place, so it is
+          // marked for a look in the field)
+          if (Math.abs(fu) > 0.45 || Math.abs(fv) > 0.45) checkPlace[t] = 1;
         }
         for (const [dp, dq] of [[1, 0], [2, 0], [0, 1], [1, 1], [-1, 1]]) {
           const s = siteT.get((pos[t][0] + dp) + "," + (pos[t][1] + dq));
@@ -5270,6 +5343,7 @@
       if (young[t]) flags.push("YOUNG_TREE");
       if (pieces[t] > 1) flags.push("MERGED_SPLIT_CROWN");
       if (alt.moved[t]) flags.push("MOVED_ACROSS_GAP");
+      if (checkPlace[t]) flags.push("CHECK_PLACE");
       const hgt = heights && heights[t + 1];
       crowns.push({
         id: "C" + String(t + 1).padStart(5, "0"),
@@ -5356,7 +5430,7 @@
           family: thinnedClass && thinnedClass.style === diagStyle ? (mod2(thinnedClass.cls - first) === 0 ? "ODD" : "EVEN") : null,
         },
         inferred_rejected_bare: bareKept,
-        crowns_moved_to_place_of_their_middle: replaced,
+        crowns_moved_to_place_of_their_middle: replaced + replacedLate,
         crowns_crossed_by_their_diagonal: onGrid ? crossedOwn / onGrid : null,
       },
       segmentation: {
@@ -5376,6 +5450,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-06c",
+    VERSION: "2026-12-06d",
   };
 })();

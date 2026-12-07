@@ -1658,6 +1658,9 @@
           : `Blue / red alternate along every row: 0 of ${fmtInt(rc.pairs)} neighbours share a colour.`)
         : `${rc.bad.length} neighbouring pair${rc.bad.length === 1 ? "" : "s"} share a colour (${rc.rowBad || 0} along rows of ${fmtInt(rc.pairs)}, ${rc.acrossBad || 0} across rows).`, rc.bad.length ? "Show" : ""]
       : [null, "No row positions in these results (older notebook version).", ""]);
+    // trees standing nearly halfway between two places: for a look in the field
+    state.checkPlaces = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /CHECK_PLACE/.test((c.props && c.props.review_flags) || "")).map((c) => c.id);
+    if (state.checkPlaces.length) items.push([null, `${fmtInt(state.checkPlaces.length)} tree${state.checkPlaces.length === 1 ? " stands" : "s stand"} nearly halfway between two planting places (crown middle almost half a place off): from the image the trunk may be on either place. Check ${state.checkPlaces.length === 1 ? "it" : "them"} in the field; if one stands on the next place, move it to the next diagonal with ‹ ›.`, "Check"]);
     if ((state.empties || []).length) items.push([true, `${fmtInt(state.empties.length)} missing trees in the rows are shown as shaded dashed patches in the colour of their planting place, so every row reads ODD, EVEN, ODD … (e.g. blue tree, RED missing tree, blue tree), and the diagonal of that colour goes on through the missing tree.`, ""]);
     if (Number.isFinite(ds.grid_position_slips) && ds.grid_pairs_checked) {
       const ok = ds.grid_position_slips <= 0.06 * ds.grid_pairs_checked;
@@ -1708,6 +1711,17 @@
     const [a] = list[state.conflictAt];
     selectCrown(a.id, true);
     toast(`Row neighbours with the same colour ${state.conflictAt + 1} of ${list.length}: ${list[state.conflictAt][0].id} and ${list[state.conflictAt][1].id}. Move one to the next diagonal with ‹ ›.`, "", 6000);
+  }
+
+  function showNextCheckPlace() {
+    const list = (state.checkPlaces || []).filter((id) => state.crowns.has(id));
+    if (!list.length) return;
+    state.checkPlaceAt = ((state.checkPlaceAt ?? -1) + 1) % list.length;
+    const id = list[state.checkPlaceAt];
+    selectCrown(id, true);
+    const c = state.crowns.get(id);
+    const p = (c && c.props) || {};
+    toast(`Tree to check ${state.checkPlaceAt + 1} of ${list.length}: ${id} (row ${p.grid_row ?? "?"}, place ${p.grid_tree ?? "?"}), nearly halfway to the next planting place. If its trunk stands on the next place, move it to the next diagonal with ‹ ›.`, "", 7000);
   }
 
   // The trees to remove, for the field crew (GPS position of each crown).
@@ -2720,6 +2734,7 @@
     $("btn-plan-export").addEventListener("click", exportPlan);
     $("checks-list").addEventListener("click", (e) => {
       if (e.target.dataset && e.target.dataset.check === "Show") showNextConflict();
+      if (e.target.dataset && e.target.dataset.check === "Check") showNextCheckPlace();
     });
 
     $("start-select").addEventListener("change", (e) => setStart(+e.target.value));
