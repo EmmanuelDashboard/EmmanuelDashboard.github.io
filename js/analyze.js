@@ -1993,14 +1993,18 @@
         // With the tree height: its own treetop near the place (a peak, the
         // highest point within 1.25 m, not a neighbour's top). Without one
         // the canopy over the place is the neighbours' branches: no tree.
-        const rq = Math.max(1, Math.round((0.45 * inRow) / pixel)), rp = Math.max(1, Math.round(1.25 / pixel));
+        // (the place is found from the neighbours' tops, which may lean: the
+        // own top is searched up to 0.6 of a tree spacing away, and counts
+        // when it is nearer to the place than to either neighbour's top)
+        const rq = Math.max(1, Math.round((0.6 * inRow) / pixel)), rp = Math.max(1, Math.round(1.25 / pixel));
         const tops = donors.map((o) => [pts[o][0] / pixel - 0.5, h - pts[o][1] / pixel - 0.5]);
         for (let y = Math.max(y0 + 1, sr - rq); y <= Math.min(y1 - 1, sr + rq); y++) for (let x = Math.max(x0 + 1, sc - rq); x <= Math.min(x1 - 1, sc + rq); x++) {
-          if ((x - sc) ** 2 + (y - sr) ** 2 > rq * rq || !inRegion(x, y)) continue;
+          const d2 = (x - sc) ** 2 + (y - sr) ** 2;
+          if (d2 > rq * rq || !inRegion(x, y)) continue;
           const i = y * w + x, v = score[i];
           if (v < peakMin || v <= bestS) continue;
           if (score[i - 1] > v || score[i + 1] > v || score[i - w] > v || score[i + w] > v) continue;
-          if (tops.some(([tx, ty]) => (tx - x) ** 2 + (ty - y) ** 2 < (1.5 / pixel) ** 2)) continue;
+          if (tops.some(([tx, ty]) => (tx - x) ** 2 + (ty - y) ** 2 < Math.max((1.5 / pixel) ** 2, d2 / 0.72))) continue;
           let peak = true;
           for (let dy = -rp; dy <= rp && peak; dy++) for (let dx = -rp; dx <= rp; dx++) {
             const yy = y + dy, xx = x + dx;
@@ -5368,6 +5372,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-06a",
+    VERSION: "2026-12-06b",
   };
 })();
