@@ -5244,6 +5244,10 @@
         if (siteT.has(key) || offSites.has(key)) continue;
         const xy = spotOnGrid(p, q);
         if (!xy || !validAt(xy[0], xy[1])) continue;
+        // (only where its diagonal is drawn: at the very edge of the image a
+        // diagonal may start just past the place)
+        const dnum = numberOf(p * stepDir[1] - q * stepDir[0]), dl = lines.get(dnum);
+        if (!dl || !dl.length) continue;
         emptyPlaces.push({ x: xy[0], y: xy[1], grid_row: q - minJ0 + 1, grid_tree: p - minI0 + 1, diagonal: numberOf(p * stepDir[1] - q * stepDir[0]) });
       }
     }
@@ -5372,6 +5376,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-06b",
+    VERSION: "2026-12-06c",
   };
 })();

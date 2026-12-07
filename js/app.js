@@ -1296,14 +1296,23 @@
     return [[x, y], [bx - dy * width, by + dx * width], [bx + dy * width, by - dx * width]].map(toLL);
   }
 
+  // radius (m) of the mark of a missing tree: about a young tree's crown
+  function emptyRadius() {
+    const ds = (state.summary && state.summary.diagonal_settings) || {};
+    return Math.max(1.2, Math.min(2.4, 0.28 * (ds.in_row_spacing_m || 6)));
+  }
+
   function drawDiagonals() {
     for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
     layers.labels.clearLayers();
     // An empty planting place: a dashed ring in the colour of its place (no
     // tree there; the diagonal goes on through it)
+    // (a shaded patch in the colour of its place, about the size of a young
+    // tree: a row reads blue, RED (missing), blue …)
+    const emptyR = emptyRadius();
     for (const e of state.empties || []) {
-      L.circle(toLL([e.x, e.y]), { radius: 1.1, renderer: renderers.lines, pane: "main", color: LINE_COLORS[e.family], weight: 2, dashArray: "3 3", fill: true, fillColor: "#ffffff", fillOpacity: 0.35 })
-        .bindTooltip(`Empty planting place (row ${e.row}, place ${e.place}): ${e.family} place, no tree. The ${e.family} diagonal ${dname(e.number)} goes on through it, so the trees either side of it share a colour.`, { sticky: true, className: "crown-tip", direction: "top", offset: [0, -6] })
+      L.circle(toLL([e.x, e.y]), { radius: emptyR, renderer: renderers.lines, pane: "main", color: LINE_COLORS[e.family], weight: 2.5, dashArray: "4 3", fill: true, fillColor: LINE_COLORS[e.family], fillOpacity: 0.45 })
+        .bindTooltip(`Missing tree (row ${e.row}, place ${e.place}): an ${e.family} planting place with no tree. The ${e.family} diagonal ${dname(e.number)} goes on through it, so the row still reads ODD, EVEN, ODD …`, { sticky: true, className: "crown-tip", direction: "top", offset: [0, -6] })
         .addTo(layers.lines[e.family]);
     }
     for (const g of state.guides || []) {
@@ -1649,7 +1658,7 @@
           : `Blue / red alternate along every row: 0 of ${fmtInt(rc.pairs)} neighbours share a colour.`)
         : `${rc.bad.length} neighbouring pair${rc.bad.length === 1 ? "" : "s"} share a colour (${rc.rowBad || 0} along rows of ${fmtInt(rc.pairs)}, ${rc.acrossBad || 0} across rows).`, rc.bad.length ? "Show" : ""]
       : [null, "No row positions in these results (older notebook version).", ""]);
-    if ((state.empties || []).length) items.push([true, `${fmtInt(state.empties.length)} empty planting places in the rows are shown as dashed rings in the colour of their place, so every row reads ODD, EVEN, ODD …: the two trees either side of an empty place share a colour (e.g. ODD, empty EVEN, ODD) and the diagonal goes on through it.`, ""]);
+    if ((state.empties || []).length) items.push([true, `${fmtInt(state.empties.length)} missing trees in the rows are shown as shaded dashed patches in the colour of their planting place, so every row reads ODD, EVEN, ODD … (e.g. blue tree, RED missing tree, blue tree), and the diagonal of that colour goes on through the missing tree.`, ""]);
     if (Number.isFinite(ds.grid_position_slips) && ds.grid_pairs_checked) {
       const ok = ds.grid_position_slips <= 0.06 * ds.grid_pairs_checked;
       items.push([ok ? true : null, `Planting grid: ${fmtInt(ds.grid_pairs_checked - ds.grid_position_slips)} of ${fmtInt(ds.grid_pairs_checked)} crowns are centred on their own planting place${ds.grid_position_slips ? ` (${fmtInt(ds.grid_position_slips)} large or merged crowns lean onto the next place)` : ""}.`, ""]);
@@ -2493,14 +2502,15 @@
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = Math.max(1, 0.1 * s); ctx.stroke();
       };
       const shown = (d) => d.pieces.length && $(d.family === "EVEN" ? "layer-even" : "layer-odd").checked && !state.startOnly;
-      // empty planting places: dashed rings in the colour of their place
+      // missing trees: shaded dashed patches in the colour of their place
+      const emptyR = emptyRadius();
       for (const e of state.empties || []) {
         if (!$(e.family === "EVEN" ? "layer-even" : "layer-odd").checked || state.startOnly) continue;
         ctx.beginPath();
-        ctx.arc(X(e.x), Y(e.y), Math.max(3, 1.1 * s), 0, 2 * Math.PI);
-        ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.fill();
-        ctx.setLineDash([Math.max(2, 0.3 * s), Math.max(2, 0.3 * s)]);
-        ctx.strokeStyle = LINE_COLORS[e.family]; ctx.lineWidth = Math.max(1.5, 0.22 * s); ctx.stroke();
+        ctx.arc(X(e.x), Y(e.y), Math.max(4, emptyR * s), 0, 2 * Math.PI);
+        ctx.globalAlpha = 0.45; ctx.fillStyle = LINE_COLORS[e.family]; ctx.fill(); ctx.globalAlpha = 1;
+        ctx.setLineDash([Math.max(2, 0.35 * s), Math.max(2, 0.25 * s)]);
+        ctx.strokeStyle = LINE_COLORS[e.family]; ctx.lineWidth = Math.max(1.5, 0.25 * s); ctx.stroke();
         ctx.setLineDash([]);
       }
       for (const d of state.diagonals.values()) {
@@ -2589,6 +2599,10 @@
       ctx.fillText(`${fmtInt(ft)} ft`, sx + barW / 2, sy - 10 * unit);
       ctx.font = `500 ${Math.round(14 * unit)}px system-ui, sans-serif`;
       ctx.fillStyle = "#5e6a63";
+      if ((state.empties || []).length) {
+        ctx.textAlign = "left";
+        ctx.fillText("Dashed patch = missing tree, in the colour of its planting place (the diagonal goes on through it).", left, fy + 156 * unit);
+      }
       ctx.textAlign = "right";
       ctx.fillText(`North up · ${new Date().toISOString().slice(0, 10)} · emmanueldashboard.github.io`, W - 30 * unit, fy + 156 * unit);
 
