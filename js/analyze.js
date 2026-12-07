@@ -3165,7 +3165,13 @@
         // (a third of the rate on the rows: one weed more or less in the
         // alleys must not decide; weedy fields find many times more there)
         rowWalk.counted = rowWalk.onRows >= 3 && rowWalk.inAlleys <= 0.35 * rowWalk.onRows + 1;
-        for (const { pk, nearOwn } of rowWalk.counted ? cands : []) {
+        // (where the alleys show a few weeds too, but not more than the rows:
+        // only finds right on an empty planting place count, since weeds lie
+        // anywhere and young trees stand on the places. Weedy fields, with
+        // many times more in the alleys, count none.)
+        const onPlacesOnly = !rowWalk.counted && rowWalk.onRows >= 3 && rowWalk.inAlleys <= rowWalk.onRows + 1;
+        rowWalk.on_places_only = onPlacesOnly;
+        for (const { pk, nearOwn } of rowWalk.counted || onPlacesOnly ? cands : []) {
           const pu = Uf(pk.spot);
           {
             if (pk.list.some((u2) => labels[u2])) continue;
@@ -3176,8 +3182,9 @@
             if (yp) {
               const [uu, vv, tolU] = yp;
               const pp = Math.round(uu), qq = Math.round(vv);
-              if (Math.abs(uu - pp) <= tolU && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
+              if (Math.abs(uu - pp) <= (onPlacesOnly ? 0.3 : tolU) && Math.abs(vv - qq) <= (onPlacesOnly ? 0.2 : 0.3) && !occ.has(pp + "," + qq)) ps = [pp, qq];
             }
+            if (!ps && onPlacesOnly) continue;
             if (ps) occ.add(siteOf(ps));
             const id = count + extra.length + 1;
             for (const u2 of pk.list) { labels[u2] = id; mask[u2] = 1; }
@@ -5204,10 +5211,18 @@
           const fu = Ic[0][0] * mids[t][0] + Ic[0][1] * mids[t][1] - phM[0] - pos[t][0];
           const fv = Ic[1][0] * mids[t][0] + Ic[1][1] * mids[t][1] - phM[1] - pos[t][1];
           if (Math.abs(fu) > 0.5 || Math.abs(fv) > 0.5) slips++;
-          // (a crown whose middle is nearly halfway to the next place: from
-          // the image alone the trunk may stand on either place, so it is
-          // marked for a look in the field)
-          if (Math.abs(fu) > 0.45 || Math.abs(fv) > 0.45) checkPlace[t] = 1;
+          // (a crown whose middle is nearly halfway to an EMPTY next place:
+          // from the image alone the trunk may stand on either place, so it
+          // is marked for a look in the field; toward a place with its own
+          // tree there is no doubt)
+          // (its top, over the trunk, leaning the same way: a crown that only
+          // spread into the gap keeps its top over its own place)
+          if (Math.abs(fu) > 0.45 && t < count) {
+            const nb = siteT.get((pos[t][0] + Math.sign(fu)) + "," + pos[t][1]);
+            const phT = phaseAt(pts[t][0], pts[t][1]);
+            const fuT = Ic[0][0] * pts[t][0] + Ic[0][1] * pts[t][1] - phT[0] - pos[t][0];
+            if ((nb === undefined || !aliveAll[nb]) && Math.sign(fuT) === Math.sign(fu) && Math.abs(fuT) > 0.3) checkPlace[t] = 1;
+          }
         }
         for (const [dp, dq] of [[1, 0], [2, 0], [0, 1], [1, 1], [-1, 1]]) {
           const s = siteT.get((pos[t][0] + dp) + "," + (pos[t][1] + dq));
@@ -5450,6 +5465,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-06d",
+    VERSION: "2026-12-06e",
   };
 })();
