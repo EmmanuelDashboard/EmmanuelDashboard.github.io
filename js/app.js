@@ -1785,19 +1785,24 @@
     if (ra && ra.applied) items.push([null, `Only the ${ra.count} rows on the ${ra.side} side were analysed (of ${ra.rows_found}).`, ""]);
     else if (ra && ra.reason) items.push([false, `Rows to analyse were not applied: ${ra.reason}.`, ""]);
     items.push([!!el.used, el.used
-      ? `Elevation (DSM) used${el.file ? ` (${el.file})` : el.path ? ` (${String(el.path).split(/[\\/]/).pop()})` : ""}: grass and weeds lower than 3 ft are not counted; a young tree on its planting position counts when it stands at least 2.6 ft tall on its own (a flat green patch does not); treetops from tree height.`
+      ? `Elevation (DSM) used${el.file ? ` (${el.file})` : el.path ? ` (${String(el.path).split(/[\\/]/).pop()})` : ""}: grass and weeds lower than 3 ft are not counted; a young tree counts when it stands at least 2.6 ft tall on its own, or, a sapling too thin for the DSM, when it sits right on its planting place on the row line (farmer's spacing) on the bare tree strip; treetops from tree height.`
       : `No elevation (DSM)${el.reason ? `: ${el.reason}` : ""}. Add the DSM of the same flight for the most accurate canopy.`, ""]);
     if (Number.isFinite(ds.crowns_crossed_by_their_diagonal)) items.push([ds.crowns_crossed_by_their_diagonal >= 0.97, `${fmt1(100 * ds.crowns_crossed_by_their_diagonal)} % of crowns are crossed by their own diagonal line.`, ""]);
     items.push([offGrid === 0 ? true : null, offGrid ? `${fmtInt(offGrid)} crown${offGrid === 1 ? "" : "s"} off the planting grid (flag OFF_GRID): worth a look.` : "Every crown sits on the planting grid.", ""]);
     const young = [...state.crowns.values()].filter((c) => !c.removed && !c.excluded && /YOUNG_TREE/.test((c.props && c.props.review_flags) || "")).length;
     if (young) items.push([null, `${fmtInt(young)} young tree${young === 1 ? "" : "s"} counted on empty planting positions (flag YOUNG_TREE). Click one to check it; “Not a pecan” takes out a wrong one.`, ""]);
+    {
+      const onPlace = ds.young_saplings_on_their_planting_place || 0, ownTop = ds.young_with_own_top_beside_big_crowns || 0;
+      if (onPlace) items.push([true, `${fmtInt(onPlace)} young sapling${onPlace === 1 ? "" : "s"} counted right on ${onPlace === 1 ? "its" : "their"} planting place on the row line, on the tree strip, although the DSM shows ${onPlace === 1 ? "it" : "them"} flat (a one- or two-year sapling is too thin for the drone's elevation model).`, ""]);
+      if (ownTop) items.push([true, `${fmtInt(ownTop)} young tree${ownTop === 1 ? "" : "s"} split off a big neighbour's crown: ${ownTop === 1 ? "it has its" : "each has its"} own top in the DSM on ${ownTop === 1 ? "its" : "its own"} planting place, with a dip to the ground between ${ownTop === 1 ? "it" : "them"} and the neighbour.`, ""]);
+    }
     // what was left out as no pecan (engine checks against the planting grid
     // and the tree height)
     {
       const np = ds.not_pecan_off_grid || {};
       const flat = ds.young_flat_patches_not_counted || 0, sliver = ds.young_slivers_of_big_crowns_not_counted || 0, tiny = ds.young_tiny_without_height_not_counted || 0;
       const parts = [];
-      if (flat) parts.push(`${fmtInt(flat)} flat green patch${flat === 1 ? "" : "es"} on the planting places (no height: weeds, grass, stump sprouts)`);
+      if (flat) parts.push(`${fmtInt(flat)} flat green patch${flat === 1 ? "" : "es"} off the planting place or in grass (no height: weeds, grass, stump sprouts)`);
       if (sliver) parts.push(`${fmtInt(sliver)} small piece${sliver === 1 ? "" : "s"} of big crowns`);
       if (tiny) parts.push(`${fmtInt(tiny)} green dot${tiny === 1 ? "" : "s"} under 1 m² (no elevation to check them)`);
       if (np.past_the_planted_rows) parts.push(`${fmtInt(np.past_the_planted_rows)} past the first or last planted row (woodline, hedge)`);

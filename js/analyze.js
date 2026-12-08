@@ -1977,7 +1977,7 @@
     const site = new Map();
     for (let t = 0; t < count; t++) if (pos[t] && alive[t]) site.set(siteOf(pos[t]), t);
     const extra = [];
-    let overhangKept = 0, bareKept = 0;
+    let overhangKept = 0, bareKept = 0, youngOwnTop = 0;
     const radius = Math.ceil(inRow / pixel);
     const minArea = 0.2 * percentile(Array.from({ length: count }, (_, t) => sizes[t + 1]).filter((s, t) => alive[t] && eligible[t]), 50);
     // A crown at the empty place (sr, sc), grown over the canopy (score: tree
@@ -2100,6 +2100,34 @@
           // tree.
           const seen = growBetween(sr, sc, [t, right]);
           let small = !!seen && seen.size < minArea;
+          // A young tree of its own on this place (the elevation model shows
+          // its own top, at least 0.8 m, within 0.35 of the spacing of the
+          // place, and the canopy dips to under half of that top, at least
+          // 0.5 m, toward each neighbour's top): a tree by the spacing and the
+          // DSM, however small its crown (from 0.5 m²) and however little of
+          // the place it covers.
+          let ownDip = false, youngHere = false;
+          if (seen && chm && seen.seed >= 0 && opts.youngOwnTop !== false && seen.size * area >= 0.5) {
+            const sx = seen.seed % w, sy = (seen.seed / w) | 0, sh = score[seen.seed];
+            if (sh >= 0.8 && Math.hypot(sx - sc, sy - sr) * pixel <= 0.35 * inRow) {
+              ownDip = true;
+              let nbTop = Infinity;
+              for (const o of [t, right]) {
+                const ox = pts[o][0] / pixel - 0.5, oy = h - pts[o][1] / pixel - 0.5;
+                const steps = Math.max(1, Math.ceil(Math.hypot(ox - sx, oy - sy)));
+                let lo = Infinity;
+                for (let s2 = 0; s2 <= steps; s2++) {
+                  const x = Math.round(sx + ((ox - sx) * s2) / steps), y = Math.round(sy + ((oy - sy) * s2) / steps);
+                  if (x >= 0 && y >= 0 && x < w && y < h) lo = Math.min(lo, score[y * w + x]);
+                }
+                if (sh - lo < Math.max(0.5, 0.5 * sh)) ownDip = false;
+                const oc = Math.floor(pts[o][0] / pixel), orr = h - 1 - Math.floor(pts[o][1] / pixel);
+                if (oc >= 0 && orr >= 0 && oc < w && orr < h) nbTop = Math.min(nbTop, score[orr * w + oc]);
+              }
+              youngHere = ownDip && (seen.size * area < 2.0 || sh < 0.5 * nbTop);
+            }
+          }
+          if (ownDip) small = false;
           // (a smaller tree of its own between big neighbours, e.g. a replant:
           // kept from 2 m² when its top stands at least 0.5 m above the dip
           // toward each neighbour's top)
@@ -2122,7 +2150,7 @@
           // A tree stands in its canopy: the place itself must be well inside
           // canopy (a sliver of a neighbour's crown at the edge of a gap, the
           // place itself on bare ground, is no tree).
-          if (opts.inferredCover !== false) {
+          if (opts.inferredCover !== false && !ownDip) {
             const rc = Math.max(1, Math.round((0.2 * inRow) / pixel));
             let cov = 0, tot = 0;
             for (let dy = -rc; dy <= rc; dy++) for (let dx = -rc; dx <= rc; dx++) {
@@ -2224,7 +2252,8 @@
             }
             for (const [u, k] of pieceOf) if (k !== main && touches[k]) labels[u] = id;
           }
-          extra.push({ pos: [i + q, j], spot, size: seen.size });
+          extra.push(youngHere ? { pos: [i + q, j], spot, size: seen.size, young: true, standing: true } : { pos: [i + q, j], spot, size: seen.size });
+          if (youngHere) youngOwnTop++;
           void left;
         }
       }
@@ -2234,7 +2263,7 @@
     // height rules dropped, standing on an EMPTY planting position of a row,
     // is a young tree. It becomes a crown (flag YOUNG_TREE), so it is counted
     // and takes its place in the EVEN / ODD alternation.
-    let gridSearch = null, fineSearch = null, rowWalk = null, darkSearch = null, darkWalk = null, midWalk = null, leafWalk = null, youngStrip = null, youngFlat = 0, youngSliver = 0, youngTiny = 0;
+    let gridSearch = null, fineSearch = null, rowWalk = null, darkSearch = null, darkWalk = null, midWalk = null, leafWalk = null, youngStrip = null, youngFlat = 0, youngSliver = 0, youngTiny = 0, youngOnPlace = 0;
     if (small) {
       await step("Young trees on empty planting positions …");
       const I = inv2(a, b);
@@ -3411,17 +3440,26 @@
           // (on a coarse analysis grid, over 20 cm, such small plants cannot
           // be judged by their colour: there only the finds that stand up)
           leafWalk.trusted = pixel <= 0.2 && (!measured.length || standing >= 0.3 * measured.length);
+          leafWalk.flat_on_their_place = 0;
           for (const { pk, nearOwn, height } of leafWalk.counted ? candsL : []) {
-            if (Number.isFinite(height) && (height > 4 || (!leafWalk.trusted && height < 0.4))) continue;
+            if (Number.isFinite(height) && height > 4) continue;
             if (pk.list.some((u2) => labels[u2])) continue;
             const pu = Uf(pk.spot);
-            let ps = null;
+            let ps = null, onPlace = false;
             const o = nearOwn(pu, 1)[0];
             const yp = youngPlace(pk.spot, o);
             if (yp) {
               const [uu, vv, tolU] = yp;
               const pp = Math.round(uu), qq = Math.round(vv);
               if (Math.abs(uu - pp) <= tolU && Math.abs(vv - qq) <= 0.3 && !occ.has(pp + "," + qq)) ps = [pp, qq];
+              onPlace = !!ps && Math.abs(uu - pp) <= (opts.flatPlaceU ?? 0.3) && Math.abs(vv - qq) <= (opts.flatPlaceV ?? 0.2);
+            }
+            // (a find the elevation model shows flat counts only on its own
+            // planting place: a sapling is too thin for the DSM, a weed
+            // between the places is not a pecan)
+            if (Number.isFinite(height) && !leafWalk.trusted && height < 0.4) {
+              if (!onPlace || opts.flatOnPlace === false) continue;
+              leafWalk.flat_on_their_place++;
             }
             if (ps) occ.add(siteOf(ps));
             const id = count + extra.length + 1;
@@ -3574,12 +3612,83 @@
           if (edge || !Number.isFinite(chm[i])) continue;
           if (!top.has(l) || chm[i] > top.get(l)) top.set(l, chm[i]);
         }
-        youngFlat = 0; youngSliver = 0;
+        youngFlat = 0; youngSliver = 0; youngOnPlace = 0;
+        // A young sapling (one or two years) is too thin for the drone's
+        // elevation model: it shows 0.2 to 0.5 m however tall it is. So a flat
+        // young tree still counts when it is a pecan by the farmer's spacing:
+        // it sits ON its planting place, on the row line (within 0.3 of the
+        // spacing along the row and 0.2 of a row across), and it stands on
+        // the bare tree strip (at least half of the ground within 1 m around
+        // it is bare, not grass). A flat green patch between the planting
+        // places, off the row line or in grass is a weed: not counted.
+        const ownPixF = new Map();
+        for (let i = 0; i < n; i++) {
+          const l = labels[i];
+          if (l > count && extra[l - count - 1] && extra[l - count - 1].young && !extra[l - count - 1].drop) {
+            if (!ownPixF.has(l)) ownPixF.set(l, []);
+            ownPixF.get(l).push(i);
+          }
+        }
+        const onItsPlace = (e, l) => {
+          if (!e.pos || !npx.get(l)) return null;
+          const cx = (sx.get(l) / npx.get(l) + 0.5) * pixel, cy = (h - sy.get(l) / npx.get(l) - 0.5) * pixel;
+          const yp = youngPlace([cx, cy], null);
+          if (!yp) return null;
+          return [yp[0] - e.pos[0], yp[1] - e.pos[1], cx, cy];
+        };
+        const bareAround = (l) => {
+          const pixL = ownPixF.get(l);
+          if (!pixL) return 0;
+          const ring = ringGreens(pixL, 1.0);
+          return ring.length >= 8 ? ring.filter((v) => v < 0.06).length / ring.length : 0;
+        };
         extra.forEach((e, k) => {
-          if (!e.young || e.drop) return;
+          if (!e.young || e.drop || e.standing) return;
           const l = count + k + 1, hmax = top.has(l) ? top.get(l) : 0;
           const m2 = (npx.get(l) || 0) * area;
-          if (hmax < 0.8) { e.drop = true; youngFlat++; return; }
+          if (hmax < 0.8) {
+            const off = onItsPlace(e, l), bare = bareAround(l);
+            // (on the bare strip: within 0.35 of the spacing of its place and
+            // 0.2 of a row of the row line; in a grassy strip (a quarter of
+            // the ground around it bare at least) only right on the place:
+            // within 0.2 of the spacing and 0.1 of a row. Grass tufts at the
+            // strip edges lie 0.15 to 0.25 of a row off the row line.)
+            const placed = off && Math.abs(off[0]) <= (opts.flatPlaceU ?? 0.35) && Math.abs(off[1]) <= (opts.flatPlaceV ?? 0.2);
+            const right = off && Math.abs(off[0]) <= 0.2 && Math.abs(off[1]) <= 0.1;
+            // (young trees replanted at their own spacing stand off the old
+            // places but exactly on the row line: there on a clearly bare
+            // strip, at least 60 % bare, within 0.08 of a row of the line)
+            const onLine = off && Math.abs(off[1]) <= 0.08;
+            const keep = opts.flatOnPlace !== false && m2 >= 0.15 && ((placed && bare >= (opts.flatBare ?? 0.5)) || (right && bare >= 0.25) || (onLine && bare >= 0.6));
+            if (opts.debugYoung) opts.debugYoung("flat", off ? [off[2], off[3]] : null, off ? [off[0], off[1]] : null, m2, { hmax, bare, keep, pos: e.pos, dark: !!e.dark });   // testing only
+            if (keep) {
+              youngOnPlace++;
+              // (in a grassy strip its outline keeps only the leaves the
+              // image's pecan-canopy classifier recognises, joined to the
+              // plant's middle: never the grass or weeds around it)
+              if (bare < 0.5 && small && ownPixF.get(l)) {
+                const pixL = ownPixF.get(l), inL = new Set(pixL.filter((u) => small[u]));
+                if (inL.size * area >= 0.15) {
+                  const cx = sx.get(l) / npx.get(l), cy = sy.get(l) / npx.get(l);
+                  let s0 = -1, bd = Infinity;
+                  for (const u of inL) { const d = (u % w - cx) ** 2 + (((u / w) | 0) - cy) ** 2; if (d < bd) { bd = d; s0 = u; } }
+                  const keepSet = new Set([s0]), st = [s0];
+                  while (st.length) {
+                    const u = st.pop(), ux = u % w;
+                    for (const v of [ux > 0 ? u - 1 : -1, ux < w - 1 ? u + 1 : -1, u - w, u + w, ux > 0 ? u - w - 1 : -1, ux < w - 1 ? u - w + 1 : -1, ux > 0 ? u + w - 1 : -1, ux < w - 1 ? u + w + 1 : -1]) {
+                      if (v >= 0 && v < n && inL.has(v) && !keepSet.has(v)) { keepSet.add(v); st.push(v); }
+                    }
+                  }
+                  if (keepSet.size * area >= 0.15) {
+                    for (const u of pixL) if (!keepSet.has(u)) { labels[u] = 0; mask[u] = 0; }
+                    e.size = keepSet.size;
+                  }
+                }
+              }
+              return;
+            }
+            e.drop = true; youngFlat++; return;
+          }
           if (m2 < 1 && hmax > 3 && npx.get(l)) {
             const cx = Math.round(sx.get(l) / npx.get(l)), cy = Math.round(sy.get(l) / npx.get(l));
             let near = 0;
@@ -4528,8 +4637,21 @@
           const num = diagonal[t];
           const col = (fl2(num) + cOf[compOf.get(t)]) % 2;
           if (col === Math.abs(num) % 2) continue;
-          const to = numsAll.has(num - 1) ? num - 1 : num + 1;
           const [p, q] = pos[t];
+          // (only onto a line whose own place in this row is free: a young
+          // tree replanted there keeps its line, and its line crosses it;
+          // else the other side, else the tree stays on its own line)
+          const busy = (nn) => {
+            if (recvAt.has(nn + "," + q)) return true;
+            for (const pp of [p - 1, p + 1]) if (numberOf(pp * stepDir[1] - q * stepDir[0]) === nn && siteAll.has(pp + "," + q)) return true;
+            return false;
+          };
+          let to = numsAll.has(num - 1) ? num - 1 : num + 1;
+          if (busy(to)) {
+            const alt = to === num - 1 ? num + 1 : num - 1;
+            if (numsAll.has(alt) && !busy(alt)) to = alt;
+            else continue;
+          }
           takenPlace.add(p + "," + q);
           recvAt.set(to + "," + q, t);
           diagonal[t] = to;
@@ -4583,6 +4705,7 @@
     const straightLines = latticeMode && (lineStyle === "straight" || crownWave) && !!phaseAt;
     const lanes = straightLines || (opts.lineMode || "lanes") === "lanes";
     let bentToCanopy = 0, straightened = 0;
+    const gateKinds = { tiny: 0, lean: 0, leanCore: 0, off: 0 };
     if (straightLines) {
       // the rows of the whole field, also those left out of the analysis
       // (one more on each side: the field edge may lie beyond the outer rows)
@@ -4738,6 +4861,11 @@
         else { const m = (Math.min(lastLo, firstHi) + Math.max(lastLo, firstHi)) / 2; a0 = m - 0.15; a1 = m + 0.15; }
         return lo[1] + dirU * (a0 + (a1 - a0) * frac);
       };
+      const offOfNum = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && !pos[t] && diagonal[t]) {
+        if (!offOfNum.has(diagonal[t])) offOfNum.set(diagonal[t], []);
+        offOfNum.get(diagonal[t]).push(t);
+      }
       for (const num of numsS) {
         const k = first - (num - 1) * sign;
         const ks = [], spots = [];
@@ -4772,6 +4900,17 @@
           let t = siteT.get(p + "," + r);
           if (t === undefined || !aliveAll[t]) t = offAt.get(p + "," + r);
           if (t !== undefined && !aliveAll[t]) t = undefined;
+          // (no tree on the place: a crown of this line off the grid in this
+          // row, e.g. a young tree between two places, is crossed instead, in
+          // the part of it inside this line's own cell)
+          if (t === undefined && offOfNum.has(num)) {
+            const sv0 = V(xy), su0 = U(xy);
+            let bd = Infinity;
+            for (const c of offOfNum.get(num)) {
+              const dv0 = Math.abs(V(mids[c]) - sv0), du0 = Math.abs(U(mids[c]) - su0);
+              if (dv0 <= 0.3 * rowSpacing && du0 <= 0.95 * inRow && du0 < bd) { bd = du0; t = c; }
+            }
+          }
           // (a place outside the image is passed by, unless its own tree
           // stands in the image beside it, at the field edge)
           if (!lineFieldAt(xy[0], xy[1]) && t === undefined) continue;
@@ -4792,6 +4931,17 @@
           A0 = mu - B0 * mv;
         } else A0 = spots[0].u - B0 * spots[0].v;
         const ref = (v) => A0 + B0 * v;
+        // (crowns of this line off the planting grid, e.g. a tree planted
+        // between the places or between the rows, that no row gate holds:
+        // the line bends through them too)
+        const usedT = new Set(ks.map((kk) => kk.t).filter((t) => t !== undefined));
+        const offExtra = [];
+        for (const c of offOfNum.get(num) || []) {
+          if (usedT.has(c) || !mids[c]) continue;
+          const mv = V(mids[c]);
+          if (mv < ks[0].v - rowSpacing || mv > ks[ks.length - 1].v + rowSpacing) continue;
+          offExtra.push({ u: ref(mv), v: mv, su: ref(mv), sv: mv, t: c, extraOff: true });
+        }
         if (crownWave) {
           // Through the CENTRE of every own crown, as a smooth wavy line: the
           // centre is the core of the crown in the tree's own cell of the
@@ -4856,11 +5006,47 @@
           // goes on through it. Where one straight line passes all the gates,
           // the diagonal is that straight line; elsewhere it bends only where
           // it must, and only as much as it must.
-          const gates = ks.map((kk) => {
+          const gates = ks.concat(offExtra).map((kk) => {
             // (a line passing between the trees of a block thinned before: a
             // narrow gate, so the lines sharing the open ground stay in order)
             if (kk.free) return { v: kk.sv, lo: kk.su - 0.03 * inRow - ref(kk.sv), hi: kk.su + 0.03 * inRow - ref(kk.sv), m: 0.03 * inRow };
             const core = kk.t === undefined ? null : coreNear(kk.t, kk.su, kk.sv, B0);
+            // Every pecan is crossed by its own line (the grower's rule, no
+            // tree missed): a tree whose crown is too small to have any pixel
+            // inside its outline (a young sapling of a few pixels) is crossed
+            // through its middle, as long as it stands in its own cell of the
+            // diagonal (within 0.45 of a step of the place's diagonal, so the
+            // neighbouring lines are never met).
+            // (a crown standing up to half a step off its place, e.g. a young
+            // tree squeezed beside a big neighbour: the line reaches over to
+            // the part of it nearest the place, at most 0.6 of a step out, so
+            // the next line, a step away, stays clear)
+            const crownGate = (t) => {
+              const L2 = t + 1, mt = mids[t];
+              if (!mt || !area2[L2]) return null;
+              const mu = U(mt), mv = V(mt), r0 = Math.sqrt((area2[L2] * area) / Math.PI);
+              let best = null;
+              for (const vv of [mv, mv - 0.5 * r0, mv + 0.5 * r0]) {
+                const cl = kk.su + B0 * (vv - kk.sv);
+                let run = null;
+                const take = () => {
+                  if (!run) return;
+                  const dd = cl < run[0] ? run[0] - cl : cl > run[1] ? cl - run[1] : 0;
+                  if (!best || dd < best.dd - 1e-9 || (Math.abs(dd - best.dd) < 1e-9 && run[1] - run[0] > best.hi - best.lo)) best = { lo: run[0], hi: run[1], dd, v: vv };
+                  run = null;
+                };
+                for (let u = cl - 0.6 * inRow; u <= cl + 0.6 * inRow; u += pixel / 2) {
+                  if (depthAtUV(u, vv, L2) >= 0) { if (!run) run = [u, u]; else run[1] = u; } else take();
+                }
+                take();
+                if (best && vv === mv) break;
+              }
+              if (!best) return null;
+              const mg = 0.25 * (best.hi - best.lo);
+              return { v: best.v, lo: best.lo + mg - ref(best.v), hi: best.hi - mg - ref(best.v), m: Math.max(0.05, mg) };
+            };
+            if (kk.extraOff) { const cg = crownGate(kk.t); if (cg) gateKinds.off++; return cg; }
+            if (!core && kk.t !== undefined) { const cg = crownGate(kk.t); if (cg) { gateKinds.tiny++; return cg; } }
             if (!core) return { v: kk.sv, lo: kk.su - 0.2 * inRow - ref(kk.sv), hi: kk.su + 0.2 * inRow - ref(kk.sv), m: 0.2 * inRow };
             // (through the inner part of the crown: at least 45 % of the way
             // from its edge to its core; stricter bent the lines at every
@@ -4893,14 +5079,36 @@
             // (a crown that leaned far off its place, not within a quarter step
             // of it: the line goes straight on through the planting place, as
             // for a missing tree; the tree keeps the colour of its place)
-            if (Math.abs(core.u - cc) > 0.25 * inRow + core.d) return { v: kk.sv, lo: kk.su - 0.2 * inRow - ref(kk.sv), hi: kk.su + 0.2 * inRow - ref(kk.sv), m: 0.2 * inRow };
+            // (now: it is still crossed, where its canopy reaches nearest to
+            // its planting place on the row line, else at its core: every
+            // pecan is crossed by its own line)
+            if (Math.abs(core.u - cc) > 0.25 * inRow + core.d) {
+              let best = null, run = null;
+              const take = () => {
+                if (!run) return;
+                const dd = kk.su < run[0] ? run[0] - kk.su : kk.su > run[1] ? kk.su - run[1] : 0;
+                if (!best || dd < best.dd) best = { lo: run[0], hi: run[1], dd };
+                run = null;
+              };
+              for (let u = kk.su - 0.45 * inRow; u <= kk.su + 0.45 * inRow; u += pixel / 2) {
+                if (depthAtUV(u, kk.sv, L) >= 0) { if (!run) run = [u, u]; else run[1] = u; } else take();
+              }
+              take();
+              if (best && best.hi - best.lo >= pixel) {
+                const mg = 0.25 * (best.hi - best.lo);
+                gateKinds.lean++;
+                return { v: kk.sv, lo: best.lo + mg - ref(kk.sv), hi: best.hi - mg - ref(kk.sv), m: Math.max(0.05, mg) };
+              }
+              gateKinds.leanCore++;
+            }
             let lo = core.u, hi = core.u;
             for (let u = core.u - pixel / 2; u >= lim0; u -= pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; lo = u; }
             for (let u = core.u + pixel / 2; u <= lim1; u += pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; hi = u; }
             return { v: core.v, lo: lo - ref(core.v), hi: hi - ref(core.v), m: 0.3 * core.d };
-          }).sort((p, q) => p.v - q.v);
+          }).filter(Boolean).sort((p, q) => p.v - q.v);
           for (let q = 1; q < gates.length; q++) gates[q].v = Math.max(gates[q].v, gates[q - 1].v + 0.5);
           const path = tautString(gates).map(([v, dw, gi]) => [ref(v) + dw, v, gates[gi].m]);
+          if (opts.debugGate) opts.debugGate(num, ks.map((kk) => ({ su: kk.su, sv: kk.sv, t: kk.t, free: !!kk.free })), gates.map((g) => ({ v: g.v, lo: g.lo + ref(g.v), hi: g.hi + ref(g.v) })), path);   // testing only
           bentToCanopy += Math.max(0, path.length - 2);
           const f = path[0], l = path[path.length - 1];
           // straight on past the outer places to the edge of the field
@@ -5960,6 +6168,8 @@
         overhang_not_split: overhangKept,
         young_on_strip_check: youngStrip,
         young_flat_patches_not_counted: youngFlat,
+        young_saplings_on_their_planting_place: youngOnPlace,
+        young_with_own_top_beside_big_crowns: youngOwnTop,
         not_pecan_off_grid: notPecan,
         thinned_before: rowRule,
         grass_at_crown_edges: grassTrim,
@@ -5981,6 +6191,7 @@
         design_ft: design,
         line_style: straightLines ? (crownWave ? "centre" : "straight") : "lanes",
         line_bends_to_reach_canopy: bentToCanopy,
+        line_gates_small_or_leaning_crowns: gateKinds,
         line_stretches_straightened_to_keep_apart: straightened,
         crown_pixels_reassigned_by_planting_place: regrown,
         crown_pixels_given_to_the_next_row: alleyFixed,
@@ -6017,6 +6228,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07h",
+    VERSION: "2026-12-07i",
   };
 })();
