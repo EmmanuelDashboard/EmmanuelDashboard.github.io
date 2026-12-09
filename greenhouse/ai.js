@@ -4,8 +4,11 @@
    2) If a free Google Gemini key is saved on this device, Gemini rewords that answer in natural
       language, using only the facts the page gives it (2-second limit; otherwise the instant answer
       stays). The key is stored only in this browser and sent only to Google.
+   3) Optional: the AI agents running on the research laptop answer instead, over the AG-UI protocol
+      (Agent-User Interaction): Grower Advisor agent -> RAG + MCP tools -> Climate Monitor agent (A2A).
+      Each step is shown as it happens. The Gemini key, if any, goes only to that laptop and from there to Google.
    Expected element ids: key, remember, ai-status, check, forget, check-msg, examples, chat,
-   ask-form, question, clear. */
+   ask-form, question, clear, and for the agents: use-agents, agents-url, agents-check, agents-msg. */
 window.GreenhouseAI = (() => {
   const SKIP = ["image", "tts", "audio", "live", "embedding", "robotics", "computer", "native", "learnlm", "gemma"];
   const $ = (id) => document.getElementById(id);
@@ -80,6 +83,48 @@ window.GreenhouseAI = (() => {
     try { return localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || ""; } catch { return ""; }
   }
 
+  /* ---------- AI agents on the research laptop (AG-UI event stream) ---------- */
+  const AGENTS = "ghAgents";
+  const agentsUrl = () => (($("agents-url") && $("agents-url").value.trim()) || "http://127.0.0.1:8765").replace(/\/+$/, "");
+
+  async function agentsHealth(ms = 4000) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
+    try {
+      const r = await fetch(`${agentsUrl()}/health`, { signal: ctl.signal });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    } finally { clearTimeout(timer); }
+  }
+
+  /* Runs one AG-UI request; calls on(event) for every event; resolves with {text, state}. */
+  async function runAgents(messages, key, on) {
+    const body = { threadId: "dashboard", runId: `run-${Date.now()}`, state: {}, tools: [], context: [],
+      forwardedProps: key ? { gemini_key: key } : {}, messages };
+    const r = await fetch(`${agentsUrl()}/agui`, { method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body) });
+    if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "", text = "", state = null;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const data = buf.slice(0, i).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).join("");
+        buf = buf.slice(i + 2);
+        if (!data.trim()) continue;
+        const ev = JSON.parse(data);
+        if (ev.type === "RUN_ERROR") throw new Error(ev.message || "agent error");
+        if (ev.type === "TEXT_MESSAGE_CONTENT") text += ev.delta;
+        if (ev.type === "STATE_SNAPSHOT") state = ev.snapshot;
+        on(ev, text);
+      }
+    }
+    if (!text) throw new Error("no answer");
+    return { text, state };
+  }
+
   /* answer(q) -> instant answer text; context(q) -> facts for the AI; dataNote -> one sentence about the data */
   function setup({ answer, context, dataNote }) {
     const chat = [];
@@ -109,6 +154,77 @@ window.GreenhouseAI = (() => {
     });
     $("forget").addEventListener("click", () => { $("key").value = ""; save(); $("check-msg").textContent = "Key removed from this device."; });
 
+    // AI agents on the laptop (optional)
+    let agentsOn = false;
+    const hasAgentsUi = !!$("use-agents");
+    const showStatus = () => {
+      const k = $("key").value.trim();
+      $("ai-status").textContent = agentsOn ? "· AI agents on" : (k ? "· key entered" : "· not connected");
+    };
+    if (hasAgentsUi) {
+      try {
+        const s = JSON.parse(localStorage.getItem(AGENTS) || "null");
+        if (s) { agentsOn = !!s.on; $("use-agents").checked = agentsOn; if (s.url) $("agents-url").value = s.url; }
+      } catch { /* storage blocked */ }
+      const saveAgents = () => {
+        agentsOn = $("use-agents").checked;
+        try { localStorage.setItem(AGENTS, JSON.stringify({ on: agentsOn, url: agentsUrl() })); } catch { /* blocked */ }
+        showStatus();
+      };
+      $("use-agents").addEventListener("change", saveAgents);
+      $("agents-url").addEventListener("change", saveAgents);
+      $("agents-check").addEventListener("click", async () => {
+        $("agents-msg").textContent = "Checking…";
+        try {
+          const h = await agentsHealth();
+          $("agents-msg").textContent = `Connected to the AI agents on the laptop (${(h.protocols || []).join(" · ")}; data: ${h.data_mode}).`;
+        } catch {
+          $("agents-msg").textContent = "Not reachable. On the laptop, open the Engine folder and double-click \"Start AI agents\", " +
+            "then check again. If the browser asks to allow access to devices on your local network, choose Allow.";
+        }
+      });
+      showStatus();
+      $("key").addEventListener("change", showStatus);
+    }
+
+    const STEP_LABEL = { STEP_STARTED: (e) => e.stepName, TOOL_CALL_START: (e) => `MCP · ${e.toolCallName}`,
+      SUBAGENT_STARTED: (e) => `A2A · ${e.name}` };
+
+    async function askAgents(q, k) {
+      const div = document.createElement("div"); div.className = "msg bot";
+      const ans = document.createElement("span"); ans.textContent = "…";
+      const steps = document.createElement("div"); steps.className = "steps";
+      const foot = document.createElement("span"); foot.className = "foot"; foot.textContent = "AI agents working (AG-UI)…";
+      div.append(ans, steps, foot); $("chat").appendChild(div); div.scrollIntoView({ block: "nearest" });
+      const open = {};
+      const messages = chat.slice(-6).map((m, i) => ({ id: `h${i}`, role: m.role === "user" ? "user" : "assistant", content: m.text }))
+        .concat([{ id: `q${Date.now()}`, role: "user", content: q }]);
+      try {
+        const r = await runAgents(messages, k, (ev, text) => {
+          const label = STEP_LABEL[ev.type] && STEP_LABEL[ev.type](ev);
+          if (label && !(ev.type === "STEP_STARTED" && /^(Ask the|Retrieve)/.test(label))) {
+            const s = document.createElement("span"); s.className = "step"; s.textContent = label; steps.appendChild(s);
+            open[ev.toolCallId || ev.subagentRunId || label] = s;
+          }
+          if (ev.type === "STEP_STARTED" && /^Retrieve/.test(ev.stepName)) open.rag = steps.appendChild(Object.assign(document.createElement("span"), { className: "step", textContent: "RAG · knowledge search" }));
+          if (ev.type === "TOOL_CALL_RESULT" && open[ev.toolCallId]) open[ev.toolCallId].classList.add("done");
+          if (ev.type === "SUBAGENT_FINISHED" && open[ev.subagentRunId]) open[ev.subagentRunId].classList.add("done");
+          if (ev.type === "STEP_FINISHED" && /^Retrieve/.test(ev.stepName) && open.rag) open.rag.classList.add("done");
+          if (ev.type === "STEP_FINISHED" && open[ev.stepName]) open[ev.stepName].classList.add("done");
+          if (ev.type === "TEXT_MESSAGE_CONTENT") ans.textContent = text;
+        });
+        const st = r.state || {};
+        const src = [...new Set(st.sources || [])].slice(0, 4).join("; ");
+        foot.textContent = `AI agents (AG-UI → A2A → MCP + RAG) · ${st.model || ""} · data: ${st.data_mode || "?"}` +
+          (src ? ` · sources: ${src}` : "");
+        chat.push({ role: "user", text: q }, { role: "bot", text: r.text });
+        return true;
+      } catch (e) {
+        div.remove();
+        return false;
+      }
+    }
+
     function bubble(role, text, foot) {
       const div = document.createElement("div"); div.className = `msg ${role === "user" ? "user" : "bot"}`;
       div.textContent = text;
@@ -119,8 +235,10 @@ window.GreenhouseAI = (() => {
     async function ask(q) {
       bubble("user", q); $("clear").hidden = false;
       const quick = answer(q), k = $("key").value.trim() || storedKey();
+      if (agentsOn && await askAgents(q, k)) return;
+      const agentsNote = agentsOn ? "The AI agents on the laptop were not reachable, so: " : "";
       if (!k) {
-        bubble("bot", quick, "Instant answer from the data. Add a free Gemini key in Connect AI for answers in natural words.");
+        bubble("bot", quick, agentsNote + "Instant answer from the data. Add a free Gemini key in Connect AI for answers in natural words.");
         chat.push({ role: "user", text: q }, { role: "bot", text: quick }); return;
       }
       const b = bubble("bot", quick, "⏳ Improving the wording with AI…");

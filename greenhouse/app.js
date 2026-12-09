@@ -93,6 +93,7 @@ function start({ series, facts, meta }) {
   S.ai = GreenhouseAI.setup({ answer: quickAnswer, context: quickContext,
     dataNote: "The data comes from a greenhouse simulation." });
   update();
+  if (location.hash === "#architecture") showTab("architecture");      // link from the live page
 }
 
 // ---------------- period

@@ -4,6 +4,8 @@
    Only e-mail addresses on the database's viewers list can read the data (row-level security). */
 
 const CFG = window.LIVE_CONFIG || {};
+// "pretend" is only the database's internal name of the simulation feed (kept so the stored readings stay valid).
+const SIMULATION = CFG.source === "pretend";
 const LIM = { rh_max: 80, co2_max: 1600, ...(CFG.limits || {}) };
 // The sensor sends a reading every 20 s ('raw') and a 5-minute average ('sum', source name + ':5min').
 // 6 h charts use the raw readings; longer periods use the averages, so phones download little data.
@@ -135,7 +137,7 @@ async function openView() {
   const ok = await authed("/rest/v1/rpc/is_viewer", { method: "POST", body: {} });
   if (ok !== true) { const e = new Error("not on the viewers list"); e.notViewer = true; throw e; }
   show("view");
-  $("pretend-note").hidden = CFG.source !== "pretend";
+  $("sim-note").hidden = !SIMULATION;
   await refresh();
   clearInterval(S.timer);
   S.timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, REFRESH_MS);
@@ -203,7 +205,7 @@ function alertBox(kind, text) { return `<div class="alert ${kind}">${esc(text)}<
 
 function sensorChecks() {
   const out = [], L = S.latest, rows = S.cache.raw.rows, sums = S.cache.sum.rows;
-  if (!L) return [["bad", "No readings yet. Start the sensor box (or the pretend sensor)."]];
+  if (!L) return [["bad", "No sensor readings yet. Start the sensor readings (simulation) on the laptop, or the sensor box."]];
   const age = Date.now() - L.t;
   if (age > 15 * 60e3) out.push(["bad", `No readings for ${ago(age).replace(" ago", "")}. Check that the sensor box has power and internet.`]);
   else if (age > 2 * 60e3) out.push(["warn", `No new reading for ${ago(age).replace(" ago", "")} (expected every ${EVERY_S} seconds).`]);
@@ -385,7 +387,7 @@ function forecastEvents() {
 
 // The plan is shown in words, not as forecast curves: a single forecast line without its uncertainty is easily
 // read as certain (Joslyn & Savelli 2021), and growers' explanations of MPC plans work best as text
-// (Naagarajan et al. 2025). The pretend controller also knew the weather exactly, so curves would look too sure.
+// (Naagarajan et al. 2025). In the simulation the controller also knew the weather exactly, so curves would look too sure.
 function renderForecast() {
   const F = S.fc.rows, L = S.latest;
   if (!F.length || !L) {
@@ -395,7 +397,7 @@ function renderForecast() {
   $("fc-events").innerHTML = forecastEvents().map((e) => `<li>${esc(e.x)}</li>`).join("");
   $("fc-note").textContent = `Plan made at ${fTime.format(fcMade())} by the controller (MPC). It is a plan, not a certainty: ` +
     "it depends on the weather forecast and on how well the model fits the greenhouse." +
-    (CFG.source === "pretend" ? " In this pretend setup the controller knew the weather exactly, so real plans will be less sure." : "") +
+    (SIMULATION ? " In this simulation the controller knew the weather exactly, so real plans will be less sure." : "") +
     (fcOld() ? " This plan is old: the sensor may have stopped." : "");
 }
 
@@ -692,7 +694,7 @@ function futureAnswer(ql) {
 
 function liveAnswer(q) {
   const ql = q.toLowerCase() + " ", L = S.latest;
-  if (!L) return "There are no readings yet. Start the sensor box (or the pretend sensor), then ask again.";
+  if (!L) return "There are no sensor readings yet. Start the sensor readings (simulation) on the laptop, or the sensor box, then ask again.";
   if (isFuture(ql)) return futureAnswer(ql);
   const has = (...w) => w.some((x) => ql.includes(x));
   const nowAsked = has(" now", "right now", "current", "at the moment", "is it ");
@@ -765,7 +767,7 @@ function boot() {
   $("topic").addEventListener("change", renderFacts);
   if (window.GreenhouseAI) {
     S.ai = GreenhouseAI.setup({ answer: liveAnswer, context: liveContext,
-      dataNote: CFG.source === "pretend" ? "The readings come from a pretend sensor that replays a greenhouse simulation." : "The readings come from live greenhouse sensors." });
+      dataNote: SIMULATION ? "The sensor readings come from a greenhouse simulation replayed in real time." : "The readings come from live greenhouse sensors." });
     renderExamples();
   }
   document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {

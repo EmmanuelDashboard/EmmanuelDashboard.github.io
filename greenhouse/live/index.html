@@ -16,7 +16,10 @@
       <h1>AI-Assisted Modern Greenhouse</h1>
       <p class="sub">Live Monitoring</p>
     </div>
-    <a class="btn ghost slim" href="../">Season</a>
+    <div class="top-actions">
+      <a class="btn ghost slim" href="../#architecture">Architecture</a>
+      <a class="btn ghost slim" href="../">Season</a>
+    </div>
   </header>
 
   <section class="card" id="live-off" hidden>
@@ -45,8 +48,8 @@
       <p id="status"><span class="dot" id="dot"></span><span id="status-text">Loading…</span></p>
       <button class="btn ghost slim" id="signout" type="button">Sign out</button>
     </div>
-    <p class="note" id="pretend-note" hidden>Pretend sensor: these readings replay the season simulation as if they
-      were live, until the real sensor box is connected.</p>
+    <p class="note" id="sim-note" hidden>Sensor readings from the greenhouse simulation: the season simulation is
+      replayed in real time (a reading every 20 seconds) until the real sensor box is connected.</p>
 
     <section class="card period" aria-label="Period to show">
       <p class="muted tiny" style="margin-top:0">Period (for summary, charts, answers and facts)</p>
@@ -128,6 +131,15 @@
             <button class="btn ghost" id="forget" type="button">Forget key</button>
           </div>
           <p class="muted" id="check-msg"></p>
+          <hr class="sep">
+          <label class="check"><input type="checkbox" id="use-agents"> Use the AI agents on the research laptop
+            (AG-UI · A2A · MCP · RAG)</label>
+          <label class="field">Agents address
+            <input type="url" id="agents-url" value="http://127.0.0.1:8765" autocomplete="off">
+          </label>
+          <div class="row"><button class="btn ghost" id="agents-check" type="button">Check agents</button></div>
+          <p class="muted" id="agents-msg">Works on the laptop that runs the agents: open the Engine folder and
+            double-click "Start AI agents".</p>
         </details>
         <p class="muted">Ask about the greenhouse now or in the chosen period, or tap an example:</p>
         <div id="examples" class="examples"></div>

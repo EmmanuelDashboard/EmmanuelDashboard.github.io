@@ -27,7 +27,8 @@ h3 { font-size: 1rem; margin: 1.1rem 0 .4rem; }
 .note, .muted { color: var(--muted); font-size: .88rem; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
 .field { display: block; margin: 6px 0 10px; font-size: .92rem; }
-.field input[type="date"], .field select, .ask input, .field input[type="password"] {
+.field input[type="date"], .field select, .ask input, .field input[type="password"], .field input[type="url"],
+.field input[type="email"] {
   display: block; width: 100%; margin-top: 4px; padding: 10px; font-size: 1rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink);
 }
@@ -112,3 +113,41 @@ a.btn { text-decoration: none; display: inline-block; }
 .cmp.fc th, .cmp.fc td { padding: 6px 4px; font-size: .88rem; }
 h2.flush { margin-top: .2rem; }
 .tabs button { display: inline-flex; align-items: center; justify-content: center; }
+
+/* five tabs (season page: + Architecture) */
+.tabs.five { grid-template-columns: repeat(5, 1fr); }
+.tabs.five button { font-size: .82rem; padding: 10px 2px; }
+@media (max-width: 420px) { .tabs.five button .ico { display: none; } }
+
+/* Ask tab: AI agents (AG-UI) */
+hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.steps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.step { font-size: .72rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); white-space: nowrap; }
+.step.done { border-color: var(--accent); color: var(--accent); }
+.step.done::before { content: "✓ "; }
+
+/* Architecture tab */
+.acc { color: var(--accent); }
+.arch { display: block; width: 100%; max-width: 560px; height: auto; margin: .8rem auto; }
+.arch .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+.arch .box.key { stroke: var(--accent); stroke-width: 1.8; }
+.arch .box.dash { stroke-dasharray: 5 4; stroke: var(--muted); }
+.arch .t { fill: var(--ink); font: 600 12.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.arch .s { fill: var(--muted); font: 10.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.arch .p { fill: var(--accent); font: 700 10.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.arch .tag { fill: var(--muted); font: 700 8.5px system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .08em; }
+.arch .ln { stroke: var(--muted); stroke-width: 1.4; fill: none; }
+.arch .ln.pr { stroke: var(--accent); stroke-width: 2; }
+.arch .mk-m path { fill: var(--muted); }
+.arch .mk-a path { fill: var(--accent); }
+.table-wrap { overflow-x: auto; }
+table.status { width: 100%; border-collapse: collapse; font-size: .88rem; }
+table.status th, table.status td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.status th { font-size: .8rem; color: var(--muted); font-weight: 600; }
+table.status td:first-child { width: 26%; }
+table.status td:last-child { width: 24%; }
+table.status.rl td:first-child { width: 52%; }
+table.status.rl td:not(:first-child), table.status.rl th:not(:first-child) { text-align: right; width: 24%; }
+.chip { background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+ul.plain { padding-left: 1.1rem; }
+ul.plain li { margin: .45rem 0; }
