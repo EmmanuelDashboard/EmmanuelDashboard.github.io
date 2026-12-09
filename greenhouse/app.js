@@ -1,5 +1,5 @@
 "use strict";
-/* AI-Assisted Modern Greenhouse - static dashboard (GitHub Pages).
+/* AI-Assisted Intelligent Controlled Environment Agriculture (AI-CEA) - static dashboard (GitHub Pages).
    Data: data/bundle.bin, written by ghnl.webexport and ENCRYPTED with the dashboard password
    (AES-256-GCM, key from PBKDF2-SHA256). It is decrypted here in the browser, so the public files
    reveal nothing without the password. */
