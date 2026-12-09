@@ -123,9 +123,16 @@
         <div id="examples" class="examples"></div>
         <div id="chat" class="chat" aria-live="polite"></div>
         <form id="ask-form" class="ask">
-          <input id="question" type="text" placeholder="Type your question" autocomplete="off">
+          <input id="question" type="text" placeholder="Type or speak your question" autocomplete="off">
+          <button class="btn ghost mic" id="mic" type="button" aria-label="Speak your question" title="Speak your question" hidden>🎤</button>
           <button class="btn" type="submit">Ask</button>
         </form>
+        <div class="voice-row">
+          <label class="check"><input type="checkbox" id="speak"> 🔊 Read answers aloud</label>
+          <p class="muted tiny" id="voice-note" hidden>🎤 Tap the microphone and speak. To ask one agent, start with its
+            name: "Coach, …", "Energy agent, …". Your browser turns speech into text with its own online service
+            (Microsoft in Edge, Google in Chrome).</p>
+        </div>
         <button class="btn ghost" id="clear" type="button" hidden>Clear conversation</button>
       </section>
 
@@ -171,7 +178,7 @@
           <text class="tag" x="12" y="106">INTERFACE</text>
           <rect class="box" x="10" y="112" width="400" height="56" rx="8"/>
           <text class="t" x="210" y="134" text-anchor="middle">Dashboards · GitHub Pages</text>
-          <text class="s" x="210" y="152" text-anchor="middle">Season · Live · Architecture · Ask tab (instant answers, optional Gemini)</text>
+          <text class="s" x="210" y="152" text-anchor="middle">Season · Live · Architecture · Ask tab: type or speak 🎤, answers read aloud 🔊</text>
           <path class="ln pr" d="M200 168V208" marker-end="url(#ah-a)"/>
           <text class="p" x="208" y="192">AG-UI · typed event stream (SSE)</text>
           <!-- lead agents -->
@@ -281,6 +288,7 @@
               <tr><td>Sensor readings</td><td>Supabase PostgreSQL; a reading every 20 s, 5-min averages</td><td><span class="chip ok">Online</span> simulation feed</td></tr>
               <tr><td>Climate controller</td><td>Economic MPC (CasADi + IPOPT), 15-min step, 6-h plan, shadow prices</td><td><span class="chip ok">Running</span> in the simulation</td></tr>
               <tr><td>Ask tab</td><td>Instant answers from the data; optional Gemini wording</td><td><span class="chip ok">Online</span></td></tr>
+              <tr><td>Voice</td><td>Speak a question (browser speech recognition) and hear the answer (speech synthesis); say an agent's name ("Coach, …") to ask that agent directly</td><td><span class="chip ok">Online</span> Edge, Chrome, Safari</td></tr>
               <tr><td>AI agent team</td><td>Emmanuel agent (lead), Major agent (reviewer), Climate Monitor, Controller Explainer, Crop &amp; Yield, Energy &amp; Cost, Knowledge (RAG), Coach · A2A 1.0 (Agent Cards, JSON-RPC)</td><td><span class="chip">Laptop</span></td></tr>
               <tr><td>Agent protocols</td><td>AG-UI 1.0 event stream to the Ask tab · MCP server with 8 tools (Streamable HTTP)</td><td><span class="chip">Laptop</span></td></tr>
               <tr><td>Answer review</td><td>Major agent: every number must be found in the agents' data; no advice to override the controller</td><td><span class="chip">Laptop</span></td></tr>

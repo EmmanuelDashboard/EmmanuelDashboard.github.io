@@ -147,9 +147,16 @@
         <div id="examples" class="examples"></div>
         <div id="chat" class="chat" aria-live="polite"></div>
         <form id="ask-form" class="ask">
-          <input id="question" type="text" placeholder="Type your question" autocomplete="off">
+          <input id="question" type="text" placeholder="Type or speak your question" autocomplete="off">
+          <button class="btn ghost mic" id="mic" type="button" aria-label="Speak your question" title="Speak your question" hidden>🎤</button>
           <button class="btn" type="submit">Ask</button>
         </form>
+        <div class="voice-row">
+          <label class="check"><input type="checkbox" id="speak"> 🔊 Read answers aloud</label>
+          <p class="muted tiny" id="voice-note" hidden>🎤 Tap the microphone and speak. To ask one agent, start with its
+            name: "Coach, …", "Energy agent, …". Your browser turns speech into text with its own online service
+            (Microsoft in Edge, Google in Chrome).</p>
+        </div>
         <button class="btn ghost" id="clear" type="button" hidden>Clear conversation</button>
       </section>
 

@@ -237,7 +237,7 @@ window.GreenhouseAI = (() => {
       div.appendChild(how);
     }
 
-    async function askAgents(q, k) {
+    async function askAgents(q, k, spoken = false) {
       const div = document.createElement("div"); div.className = "msg bot team";
       const ans = document.createElement("span"); ans.textContent = "…";
       const steps = document.createElement("div"); steps.className = "steps";
@@ -264,11 +264,79 @@ window.GreenhouseAI = (() => {
         if (st.contributions) renderTeamAnswer(div, r.text, st, steps);
         else foot.textContent = "Answer from the AI agents";
         chat.push({ role: "user", text: q }, { role: "bot", text: r.text });
+        say(spokenTeamAnswer(r.text, st), spoken);
         return true;
       } catch (e) {
         div.remove();
         return false;
       }
+    }
+
+    /* ---------- voice: speak a question (speech recognition) and hear the answer (speech synthesis) ---------- */
+    const lang = /^(en|fr)/i.test(navigator.language || "") ? navigator.language : "en-US";
+    const speakBox = $("speak");
+    if (speakBox) {
+      try { speakBox.checked = localStorage.getItem("ghSpeak") === "1"; } catch { /* storage blocked */ }
+      speakBox.addEventListener("change", () => {
+        try { localStorage.setItem("ghSpeak", speakBox.checked ? "1" : "0"); } catch { /* blocked */ }
+        if (!speakBox.checked && window.speechSynthesis) speechSynthesis.cancel();
+      });
+    }
+    // read units and symbols as words
+    const forSpeech = (t) => String(t || "")
+      .replace(/kWh\/m²/g, " kilowatt hours per square metre").replace(/mg\/m²\/s/g, " milligrams per square metre per second")
+      .replace(/kg\/m²/g, " kilograms per square metre").replace(/g\/m²/g, " grams per square metre")
+      .replace(/W\/m²/g, " watts per square metre").replace(/CAD\/m²/g, " Canadian dollars per square metre")
+      .replace(/mm\/s/g, " millimetres per second").replace(/°C/g, " degrees").replace(/%/g, " percent")
+      .replace(/\bppm\b/g, "parts per million").replace(/CO2|CO₂/g, "C O 2").replace(/\bMPC\b/g, "M P C")
+      .replace(/(\d)–(\d)/g, "$1 to $2").replace(/[★🛡⚙🌡🌱⚡📚🧭✓]/g, "").replace(/\s+/g, " ").trim();
+    function say(text, spoken = false) {
+      if (!window.speechSynthesis || !(spoken || (speakBox && speakBox.checked))) return;
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(forSpeech(text));
+      u.lang = lang; u.rate = 1.0;
+      speechSynthesis.speak(u);
+    }
+    function spokenTeamAnswer(text, st) {
+      const parts = st.contributions || [], rv = st.review || {};
+      const body = st.combined_by_ai ? `Emmanuel agent says: ${text}`
+        : parts.map((p) => `${p.agent} says: ${p.brief}`).join(" ");
+      const check = rv.numbers_total !== undefined ? ` Major agent: ${rv.approved ? "checked" : "not approved"}, ` +
+        `${rv.numbers_checked} of ${rv.numbers_total} numbers match the data.` : "";
+      return `Emmanuel agent asked ${parts.map((p) => p.agent).join(" and ") || "the agents"}. ${body}${check}`;
+    }
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SR && $("mic")) {
+      $("mic").hidden = false;
+      if ($("voice-note")) $("voice-note").hidden = false;
+      let rec = null;
+      const typed = $("question").placeholder;
+      $("mic").addEventListener("click", () => {
+        if (rec) { rec.stop(); return; }                 // second tap: stop listening
+        if (window.speechSynthesis) speechSynthesis.cancel();
+        rec = new SR(); rec.lang = lang; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+        let heard = "";
+        $("mic").classList.add("listening"); $("question").value = ""; $("question").placeholder = "Listening… speak now";
+        rec.onresult = (e) => {
+          let interim = "";
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            if (e.results[i].isFinal) heard += e.results[i][0].transcript; else interim += e.results[i][0].transcript;
+          }
+          $("question").value = (heard + interim).trim();
+        };
+        rec.onerror = (e) => {
+          $("question").placeholder = e.error === "not-allowed" || e.error === "service-not-allowed"
+            ? "Microphone blocked: allow the microphone for this site" : "I did not catch that: tap 🎤 and try again";
+        };
+        rec.onend = () => {
+          $("mic").classList.remove("listening"); rec = null;
+          const q = (heard || $("question").value).trim();
+          if (q) { $("question").value = ""; $("question").placeholder = typed; ask(q, { spoken: true }); }
+          else if ($("question").placeholder.startsWith("Listening")) $("question").placeholder = typed;
+        };
+        try { rec.start(); } catch { $("mic").classList.remove("listening"); rec = null; $("question").placeholder = typed; }
+      });
     }
 
     function bubble(role, text, foot) {
@@ -278,25 +346,27 @@ window.GreenhouseAI = (() => {
       $("chat").appendChild(div); div.scrollIntoView({ block: "nearest" }); return div;
     }
 
-    async function ask(q) {
-      bubble("user", q); $("clear").hidden = false;
+    async function ask(q, opts = {}) {
+      const spoken = !!opts.spoken;                    // a spoken question gets a spoken answer
+      const ub = bubble("user", (spoken ? "🎤 " : "") + q); $("clear").hidden = false;
       const quick = answer(q), k = $("key").value.trim() || storedKey();
-      if (agentsOn && await askAgents(q, k)) return;
+      if (agentsOn && await askAgents(q, k, spoken)) return;
       const agentsNote = agentsOn ? "The AI agents on the laptop were not reachable, so: " : "";
       if (!k) {
         bubble("bot", quick, agentsNote + "Instant answer from the data. Add a free Gemini key in Connect AI for answers in natural words.");
-        chat.push({ role: "user", text: q }, { role: "bot", text: quick }); return;
+        chat.push({ role: "user", text: q }, { role: "bot", text: quick }); say(quick, spoken); return;
       }
       const b = bubble("bot", quick, "⏳ Improving the wording with AI…");
       try {
         const r = await askFast(context(q), q, chat, k, dataNote, 2000);
         b.textContent = r.text;
         const s = document.createElement("span"); s.className = "foot"; s.textContent = `AI: Gemini · ${r.model}`; b.appendChild(s);
-        chat.push({ role: "user", text: q }, { role: "bot", text: r.text });
+        chat.push({ role: "user", text: q }, { role: "bot", text: r.text }); say(r.text, spoken);
       } catch {
         b.querySelector(".foot").textContent = "Instant answer from the data (the AI did not reply within 2 seconds).";
-        chat.push({ role: "user", text: q }, { role: "bot", text: quick });
+        chat.push({ role: "user", text: q }, { role: "bot", text: quick }); say(quick, spoken);
       }
+      return ub;
     }
 
     $("ask-form").addEventListener("submit", (ev) => { ev.preventDefault(); const q = $("question").value.trim(); if (q) { $("question").value = ""; ask(q); } });
