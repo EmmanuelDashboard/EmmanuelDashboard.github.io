@@ -126,6 +126,9 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .step.done { border-color: var(--accent); color: var(--accent); }
 .step.agent { font-weight: 600; }
 
+.agents-banner { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: .45rem .7rem;
+  border-radius: 6px; color: var(--ink); }
+
 /* team answer: each part labelled with its agent */
 .msg.team { white-space: normal; display: grid; gap: 8px; }
 .msg.team .who { font-size: .8rem; color: var(--muted); }

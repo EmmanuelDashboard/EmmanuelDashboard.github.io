@@ -154,23 +154,37 @@ window.GreenhouseAI = (() => {
     });
     $("forget").addEventListener("click", () => { $("key").value = ""; save(); $("check-msg").textContent = "Key removed from this device."; });
 
-    // AI agents on the laptop (optional)
-    let agentsOn = false;
+    // AI agents on the laptop: switched on automatically when they answer (unless the grower switched them off).
+    let agentsOn = false, agentCount = 0;
     const hasAgentsUi = !!$("use-agents");
     const showStatus = () => {
       const k = $("key").value.trim();
-      $("ai-status").textContent = agentsOn ? "· AI agents on" : (k ? "· key entered" : "· not connected");
+      $("ai-status").textContent = agentsOn ? `· AI agent team on${agentCount ? ` (${agentCount} agents)` : ""}`
+        : (k ? "· key entered" : "· not connected");
+      const banner = $("agents-banner");
+      if (banner) banner.hidden = !agentsOn;
     };
     if (hasAgentsUi) {
+      let saved = null;
       try {
-        const s = JSON.parse(localStorage.getItem(AGENTS) || "null");
-        if (s) { agentsOn = !!s.on; $("use-agents").checked = agentsOn; if (s.url) $("agents-url").value = s.url; }
+        saved = JSON.parse(localStorage.getItem(AGENTS) || "null");
+        if (saved && saved.url) $("agents-url").value = saved.url;
+        if (saved && saved.manual) { agentsOn = !!saved.on; $("use-agents").checked = agentsOn; }
       } catch { /* storage blocked */ }
       const saveAgents = () => {
         agentsOn = $("use-agents").checked;
-        try { localStorage.setItem(AGENTS, JSON.stringify({ on: agentsOn, url: agentsUrl() })); } catch { /* blocked */ }
+        try { localStorage.setItem(AGENTS, JSON.stringify({ on: agentsOn, url: agentsUrl(), manual: true })); } catch { /* blocked */ }
         showStatus();
       };
+      // Phones and tablets cannot reach the laptop's agents: never trigger the browser's local-network pop-up there.
+      const mobile = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+      if (!mobile && !(saved && saved.manual && !saved.on)) {        // auto: use the team whenever it is reachable
+        agentsHealth(2500).then((h) => {
+          agentsOn = true; agentCount = (h.agents || []).length; $("use-agents").checked = true;
+          $("agents-msg").textContent = `Connected automatically: ${agentCount} agents on this laptop. Untick to use the quick answers instead.`;
+          showStatus();
+        }).catch(() => { /* agents not running or not reachable (e.g. on a phone): keep the quick answers */ });
+      }
       $("use-agents").addEventListener("change", saveAgents);
       $("agents-url").addEventListener("change", saveAgents);
       $("agents-check").addEventListener("click", async () => {
@@ -180,8 +194,9 @@ window.GreenhouseAI = (() => {
           $("agents-msg").textContent = `Connected: ${(h.agents || []).length} agents on the laptop ` +
             `(${(h.agents || []).join(", ")}) · ${(h.protocols || []).join(" · ")} · data: ${h.data_mode}.`;
         } catch {
-          $("agents-msg").textContent = "Not reachable. On the laptop, open the Engine folder and double-click \"Start AI agents\", " +
-            "then check again. If the browser asks to allow access to devices on your local network, choose Allow.";
+          $("agents-msg").textContent = "Not reachable. 1) On the laptop, open the Engine folder and double-click \"Start AI agents\". " +
+            "2) Your browser must allow this site to reach this computer: click the lock icon left of the web address → " +
+            "Permissions for this site → Local network access → Allow, then refresh the page.";
         }
       });
       showStatus();
