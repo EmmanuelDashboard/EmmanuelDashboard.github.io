@@ -124,6 +124,7 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .steps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .step { font-size: .72rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); white-space: nowrap; }
 .step.done { border-color: var(--accent); color: var(--accent); }
+.step.agent { font-weight: 600; }
 .step.done::before { content: "✓ "; }
 
 /* Architecture tab */
@@ -136,6 +137,10 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .arch .s { fill: var(--muted); font: 10.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
 .arch .p { fill: var(--accent); font: 700 10.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
 .arch .tag { fill: var(--muted); font: 700 8.5px system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .08em; }
+.arch .t2 { fill: var(--ink); font: 600 10px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.arch .s2 { fill: var(--muted); font: 8.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.arch .box.lead { fill: var(--accent-soft); stroke-width: 2.2; }
+.credits { margin-top: 1.2rem; }
 .arch .ln { stroke: var(--muted); stroke-width: 1.4; fill: none; }
 .arch .ln.pr { stroke: var(--accent); stroke-width: 2; }
 .arch .mk-m path { fill: var(--muted); }

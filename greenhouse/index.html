@@ -142,15 +142,18 @@
 
       <section class="tab" id="tab-architecture">
         <h2>System architecture</h2>
-        <p class="muted">An economic model predictive controller (MPC) makes every climate decision. AI agents read,
-          retrieve and explain; they never control the greenhouse. The layers talk through open protocols
-          (<b class="acc">blue</b>), so each part can be replaced or reused by other tools.</p>
-        <svg class="arch" viewBox="0 0 420 752" role="img" aria-labelledby="arch-t arch-d">
+        <p class="muted">An economic model predictive controller (MPC) makes every climate decision. A team of eight
+          AI agents reads the data, retrieves knowledge and explains; they never control the greenhouse. The
+          <b>Emmanuel agent</b> leads: it picks the right specialists for each question and the <b>Major agent</b>
+          reviews every answer before it is shown. The layers talk through open protocols (<b class="acc">blue</b>),
+          so each part can be replaced or reused by other tools.</p>
+        <svg class="arch" viewBox="0 0 420 824" role="img" aria-labelledby="arch-t arch-d">
           <title id="arch-t">Architecture of the AI-Assisted Modern Greenhouse</title>
-          <desc id="arch-d">From top to bottom: the grower's browser; the dashboards; the AI agents (LLM explainer,
-            Grower Advisor and Climate Monitor, linked by A2A) reached through AG-UI; the greenhouse MCP server; RAG
-            knowledge and the live database; the season simulation and the sensor readings; the economic MPC and the
-            RL policy; the lettuce greenhouse model and weather data.</desc>
+          <desc id="arch-d">From top to bottom: the grower's browser; the dashboards; through AG-UI the Emmanuel agent
+            (lead), which uses an LLM and is checked by the Major agent (reviewer); over A2A six specialist agents
+            (Climate Monitor, Controller Explainer, Crop and Yield, Energy and Cost, Knowledge with RAG, Coach); the
+            greenhouse MCP server with eight tools; RAG knowledge and the live database; the season simulation and
+            the sensor readings; the economic MPC and the RL policy; the lettuce greenhouse digital twin.</desc>
           <defs>
             <marker id="ah-m" class="mk-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
             <marker id="ah-a" class="mk-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
@@ -169,66 +172,102 @@
           <text class="s" x="210" y="152" text-anchor="middle">Season · Live · Architecture · Ask tab (instant answers, optional Gemini)</text>
           <path class="ln pr" d="M200 168V208" marker-end="url(#ah-a)"/>
           <text class="p" x="208" y="192">AG-UI · typed event stream (SSE)</text>
-          <!-- agents -->
-          <text class="tag" x="12" y="206">AI AGENTS</text>
-          <rect class="box" x="10" y="212" width="110" height="50" rx="8"/>
-          <text class="t" x="65" y="233" text-anchor="middle">LLM explainer</text>
-          <text class="s" x="65" y="250" text-anchor="middle">Gemini or Claude</text>
-          <rect class="box key" x="140" y="212" width="120" height="50" rx="8"/>
-          <text class="t" x="200" y="233" text-anchor="middle">Grower Advisor</text>
-          <text class="s" x="200" y="250" text-anchor="middle">agent · answers</text>
-          <rect class="box key" x="290" y="212" width="120" height="50" rx="8"/>
-          <text class="t" x="350" y="233" text-anchor="middle">Climate Monitor</text>
-          <text class="s" x="350" y="250" text-anchor="middle">agent · status, alerts</text>
-          <path class="ln" d="M140 237H121" marker-end="url(#ah-m)"/>
-          <path class="ln pr" d="M262 241H288" marker-start="url(#ah-a)" marker-end="url(#ah-a)"/>
-          <text class="p" x="275" y="232" text-anchor="middle">A2A</text>
-          <path class="ln pr" d="M200 262V304" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M350 262V304" marker-end="url(#ah-a)"/>
-          <text class="p" x="208" y="288">MCP</text>
-          <text class="p" x="358" y="288">MCP</text>
-          <!-- tools -->
-          <text class="tag" x="12" y="302">TOOLS</text>
-          <rect class="box key" x="10" y="306" width="400" height="56" rx="8"/>
-          <text class="t" x="210" y="326" text-anchor="middle">Greenhouse MCP server</text>
-          <text class="s" x="210" y="342" text-anchor="middle">latest_reading · readings_summary · controller_plan</text>
-          <text class="s" x="210" y="355" text-anchor="middle">search_knowledge (RAG) · season_summary · platform notes</text>
-          <path class="ln" d="M150 362V402" marker-end="url(#ah-m)"/>
-          <path class="ln" d="M312 362V402" marker-end="url(#ah-m)"/>
+          <!-- lead agents -->
+          <text class="tag" x="12" y="206">AI AGENT TEAM · A2A</text>
+          <rect class="box" x="10" y="212" width="90" height="50" rx="8"/>
+          <text class="t" x="55" y="233" text-anchor="middle">LLM</text>
+          <text class="s" x="55" y="250" text-anchor="middle">Gemini · Claude</text>
+          <rect class="box key lead" x="115" y="212" width="165" height="50" rx="8"/>
+          <text class="t" x="197" y="233" text-anchor="middle">Emmanuel agent</text>
+          <text class="s" x="197" y="250" text-anchor="middle">lead · chooses agents, merges</text>
+          <rect class="box key" x="300" y="212" width="110" height="50" rx="8"/>
+          <text class="t" x="355" y="233" text-anchor="middle">Major agent</text>
+          <text class="s" x="355" y="250" text-anchor="middle">reviewer · checks</text>
+          <path class="ln" d="M115 237H101" marker-end="url(#ah-m)"/>
+          <path class="ln pr" d="M282 237H298" marker-start="url(#ah-a)" marker-end="url(#ah-a)"/>
+          <!-- A2A bus to the specialists -->
+          <path class="ln pr" d="M197 262V282"/>
+          <path class="ln pr" d="M41 282H377"/>
+          <text class="tag" x="12" y="277">SPECIALISTS</text>
+          <text class="p" x="206" y="276">A2A · Agent Cards</text>
+          <path class="ln pr" d="M41 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M108 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M175 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M242 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M309 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M376 282V298" marker-end="url(#ah-a)"/>
+          <rect class="box key" x="10" y="300" width="63" height="52" rx="7"/>
+          <text class="t2" x="41" y="317" text-anchor="middle">Climate</text>
+          <text class="t2" x="41" y="329" text-anchor="middle">Monitor</text>
+          <text class="s2" x="41" y="343" text-anchor="middle">now · alerts</text>
+          <rect class="box key" x="77" y="300" width="63" height="52" rx="7"/>
+          <text class="t2" x="108" y="317" text-anchor="middle">Controller</text>
+          <text class="t2" x="108" y="329" text-anchor="middle">Explainer</text>
+          <text class="s2" x="108" y="343" text-anchor="middle">why it acts</text>
+          <rect class="box key" x="144" y="300" width="63" height="52" rx="7"/>
+          <text class="t2" x="175" y="317" text-anchor="middle">Crop &amp;</text>
+          <text class="t2" x="175" y="329" text-anchor="middle">Yield</text>
+          <text class="s2" x="175" y="343" text-anchor="middle">harvest</text>
+          <rect class="box key" x="211" y="300" width="63" height="52" rx="7"/>
+          <text class="t2" x="242" y="317" text-anchor="middle">Energy &amp;</text>
+          <text class="t2" x="242" y="329" text-anchor="middle">Cost</text>
+          <text class="s2" x="242" y="343" text-anchor="middle">kWh · CAD</text>
+          <rect class="box key" x="278" y="300" width="63" height="52" rx="7"/>
+          <text class="t2" x="309" y="317" text-anchor="middle">Knowledge</text>
+          <text class="t2" x="309" y="329" text-anchor="middle">(RAG)</text>
+          <text class="s2" x="309" y="343" text-anchor="middle">guides · facts</text>
+          <rect class="box key" x="345" y="300" width="63" height="52" rx="7"/>
+          <text class="t2" x="376" y="317" text-anchor="middle">Coach</text>
+          <text class="t2" x="376" y="329" text-anchor="middle">agent</text>
+          <text class="s2" x="376" y="343" text-anchor="middle">tips · checks</text>
+          <!-- MCP -->
+          <path class="ln pr" d="M41 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M108 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M175 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M242 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M309 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M376 352V374" marker-end="url(#ah-a)"/>
+          <text class="p" x="191" y="367">MCP</text>
+          <rect class="box key" x="10" y="376" width="400" height="58" rx="8"/>
+          <text class="t" x="210" y="395" text-anchor="middle">Greenhouse MCP server · 8 tools</text>
+          <text class="s" x="210" y="411" text-anchor="middle">latest_reading · readings_summary · controller_plan · controller_reasons</text>
+          <text class="s" x="210" y="425" text-anchor="middle">crop_status · energy_costs · search_knowledge (RAG) · season_summary</text>
+          <path class="ln" d="M150 434V474" marker-end="url(#ah-m)"/>
+          <path class="ln" d="M312 434V474" marker-end="url(#ah-m)"/>
           <!-- knowledge & data -->
-          <text class="tag" x="12" y="400">KNOWLEDGE &amp; DATA</text>
-          <rect class="box" x="10" y="406" width="195" height="50" rx="8"/>
-          <text class="t" x="107" y="427" text-anchor="middle">RAG knowledge</text>
-          <text class="s" x="107" y="444" text-anchor="middle">BM25 · guides + 2,616 season facts</text>
-          <rect class="box" x="215" y="406" width="195" height="50" rx="8"/>
-          <text class="t" x="312" y="427" text-anchor="middle">Live database · Supabase</text>
-          <text class="s" x="312" y="444" text-anchor="middle">PostgreSQL · row-level security</text>
-          <path class="ln" d="M107 456V496" marker-end="url(#ah-m)"/>
-          <path class="ln" d="M312 456V496" marker-end="url(#ah-m)"/>
+          <text class="tag" x="12" y="472">KNOWLEDGE &amp; DATA</text>
+          <rect class="box" x="10" y="478" width="195" height="50" rx="8"/>
+          <text class="t" x="107" y="499" text-anchor="middle">RAG knowledge</text>
+          <text class="s" x="107" y="516" text-anchor="middle">BM25 · guides + 2,616 season facts</text>
+          <rect class="box" x="215" y="478" width="195" height="50" rx="8"/>
+          <text class="t" x="312" y="499" text-anchor="middle">Live database · Supabase</text>
+          <text class="s" x="312" y="516" text-anchor="middle">PostgreSQL · row-level security</text>
+          <path class="ln" d="M107 528V568" marker-end="url(#ah-m)"/>
+          <path class="ln" d="M312 528V568" marker-end="url(#ah-m)"/>
           <!-- data sources -->
-          <text class="tag" x="12" y="494">DATA SOURCES</text>
-          <rect class="box" x="10" y="500" width="195" height="50" rx="8"/>
-          <text class="t" x="107" y="521" text-anchor="middle">Season simulation</text>
-          <text class="s" x="107" y="538" text-anchor="middle">151 days · Jan–May 2027 · 4 crops</text>
-          <rect class="box" x="215" y="500" width="195" height="50" rx="8"/>
-          <text class="t" x="312" y="521" text-anchor="middle">Sensor readings</text>
-          <text class="s" x="312" y="538" text-anchor="middle">every 20 s · simulation for now</text>
-          <path class="ln" d="M107 550V590" marker-end="url(#ah-m)"/>
+          <text class="tag" x="12" y="566">DATA SOURCES</text>
+          <rect class="box" x="10" y="572" width="195" height="50" rx="8"/>
+          <text class="t" x="107" y="593" text-anchor="middle">Season simulation</text>
+          <text class="s" x="107" y="610" text-anchor="middle">151 days · Jan–May 2027 · 4 crops</text>
+          <rect class="box" x="215" y="572" width="195" height="50" rx="8"/>
+          <text class="t" x="312" y="593" text-anchor="middle">Sensor readings</text>
+          <text class="s" x="312" y="610" text-anchor="middle">every 20 s · simulation for now</text>
+          <path class="ln" d="M107 622V662" marker-end="url(#ah-m)"/>
           <!-- control -->
-          <text class="tag" x="12" y="588">CONTROL</text>
-          <rect class="box key" x="10" y="594" width="195" height="50" rx="8"/>
-          <text class="t" x="107" y="615" text-anchor="middle">Economic MPC</text>
-          <text class="s" x="107" y="632" text-anchor="middle">CasADi + IPOPT · decides every action</text>
-          <rect class="box dash" x="215" y="594" width="195" height="50" rx="8"/>
-          <text class="t" x="312" y="615" text-anchor="middle">RL policy · PPO</text>
-          <text class="s" x="312" y="632" text-anchor="middle">Stable-Baselines3 · research baseline</text>
-          <path class="ln" d="M150 644V684" marker-end="url(#ah-m)"/>
-          <path class="ln" d="M312 644V684" marker-end="url(#ah-m)"/>
-          <!-- model -->
-          <text class="tag" x="12" y="682">MODEL &amp; WEATHER</text>
-          <rect class="box" x="10" y="688" width="400" height="56" rx="8"/>
-          <text class="t" x="210" y="709" text-anchor="middle">Lettuce greenhouse model &amp; weather</text>
-          <text class="s" x="210" y="727" text-anchor="middle">Van Henten (1994) · ECCC Harrow · ERA5 (Open-Meteo) · CAMS CO₂</text>
+          <text class="tag" x="12" y="660">CONTROL</text>
+          <rect class="box key" x="10" y="666" width="195" height="50" rx="8"/>
+          <text class="t" x="107" y="687" text-anchor="middle">Economic MPC</text>
+          <text class="s" x="107" y="704" text-anchor="middle">CasADi + IPOPT · decides every action</text>
+          <rect class="box dash" x="215" y="666" width="195" height="50" rx="8"/>
+          <text class="t" x="312" y="687" text-anchor="middle">RL policy · PPO</text>
+          <text class="s" x="312" y="704" text-anchor="middle">Stable-Baselines3 · research baseline</text>
+          <path class="ln" d="M150 716V756" marker-end="url(#ah-m)"/>
+          <path class="ln" d="M312 716V756" marker-end="url(#ah-m)"/>
+          <!-- digital twin -->
+          <text class="tag" x="12" y="754">DIGITAL TWIN</text>
+          <rect class="box" x="10" y="760" width="400" height="56" rx="8"/>
+          <text class="t" x="210" y="781" text-anchor="middle">Lettuce greenhouse digital twin</text>
+          <text class="s" x="210" y="799" text-anchor="middle">crop growth · indoor climate · equipment · outdoor weather · 15-min steps</text>
         </svg>
 
         <h3>Parts and their status</h3>
@@ -240,7 +279,9 @@
               <tr><td>Sensor readings</td><td>Supabase PostgreSQL; a reading every 20 s, 5-min averages</td><td><span class="chip ok">Online</span> simulation feed</td></tr>
               <tr><td>Climate controller</td><td>Economic MPC (CasADi + IPOPT), 15-min step, 6-h plan, shadow prices</td><td><span class="chip ok">Running</span> in the simulation</td></tr>
               <tr><td>Ask tab</td><td>Instant answers from the data; optional Gemini wording</td><td><span class="chip ok">Online</span></td></tr>
-              <tr><td>AI agents</td><td>AG-UI 1.0 endpoint · A2A 1.0 agents (Agent Cards, JSON-RPC) · MCP server (Streamable HTTP)</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>AI agent team</td><td>Emmanuel agent (lead), Major agent (reviewer), Climate Monitor, Controller Explainer, Crop &amp; Yield, Energy &amp; Cost, Knowledge (RAG), Coach · A2A 1.0 (Agent Cards, JSON-RPC)</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>Agent protocols</td><td>AG-UI 1.0 event stream to the Ask tab · MCP server with 8 tools (Streamable HTTP)</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>Answer review</td><td>Major agent: every number must be found in the agents' data; no advice to override the controller</td><td><span class="chip">Laptop</span></td></tr>
               <tr><td>RAG</td><td>BM25 retrieval over grower guides and 2,616 season facts; answers use only retrieved facts</td><td><span class="chip">Laptop</span></td></tr>
               <tr><td>RL controller</td><td>PPO (Stable-Baselines3) in a Gymnasium environment of the same model, weather and prices</td><td><span class="chip warn">In development</span> first result below</td></tr>
               <tr><td>Sensor box</td><td>Raspberry Pi uploader (temperature, humidity, CO₂, light)</td><td><span class="chip warn">Planned</span></td></tr>
@@ -252,8 +293,14 @@
         <ul class="plain">
           <li><b>Decisions stay with the MPC.</b> The language model only words facts that were retrieved from the data
             (RAG) or returned by tools (MCP), so every number in an answer can be traced to its source.</li>
-          <li><b>Open protocols.</b> Any MCP client can use the greenhouse tools; any A2A agent can call the Climate
-            Monitor or the Grower Advisor through their Agent Cards; any AG-UI front end can show each step live.</li>
+          <li><b>A team, not one chatbot.</b> The Emmanuel agent reads each specialist's Agent Card and sends the
+            question only to the agents whose skills match, in parallel. Each specialist answers from its own MCP
+            tools, so every part of an answer has a known source.</li>
+          <li><b>Reviewed answers.</b> The Major agent checks each draft before it is shown: every number must appear
+            in the agents' data (allowing rounding) and nothing may suggest overriding the controller. A rejected AI
+            wording is replaced by the agents' own answer.</li>
+          <li><b>Open protocols.</b> Any MCP client can use the greenhouse tools; any A2A agent can call any member of
+            the team through its Agent Card; any AG-UI front end can show each step live.</li>
           <li><b>Fair RL comparison.</b> PPO is trained on February–May weather and tested on January (never seen in
             training), with the MPC's own model, prices and climate-limit penalties.</li>
           <li><b>Evaluation.</b> Answers are scored for faithfulness to the data, correct references and BERTScore,
@@ -279,6 +326,8 @@
             longer training or a better reward before it can compete. A simple thermostat did worse still
             (−321 CAD/m²). Next: longer training, reward shaping and several random seeds.</p>
         </div>
+        <p class="muted tiny credits">Data credits: weather from Environment and Climate Change Canada; ERA5 humidity and
+          CAMS CO₂ via Open-Meteo (CC BY 4.0).</p>
       </section>
     </main>
   </div>

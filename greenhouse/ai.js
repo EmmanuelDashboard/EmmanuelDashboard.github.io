@@ -177,7 +177,8 @@ window.GreenhouseAI = (() => {
         $("agents-msg").textContent = "Checking…";
         try {
           const h = await agentsHealth();
-          $("agents-msg").textContent = `Connected to the AI agents on the laptop (${(h.protocols || []).join(" · ")}; data: ${h.data_mode}).`;
+          $("agents-msg").textContent = `Connected: ${(h.agents || []).length} agents on the laptop ` +
+            `(${(h.agents || []).join(", ")}) · ${(h.protocols || []).join(" · ")} · data: ${h.data_mode}.`;
         } catch {
           $("agents-msg").textContent = "Not reachable. On the laptop, open the Engine folder and double-click \"Start AI agents\", " +
             "then check again. If the browser asks to allow access to devices on your local network, choose Allow.";
@@ -187,36 +188,37 @@ window.GreenhouseAI = (() => {
       $("key").addEventListener("change", showStatus);
     }
 
-    const STEP_LABEL = { STEP_STARTED: (e) => e.stepName, TOOL_CALL_START: (e) => `MCP · ${e.toolCallName}`,
-      SUBAGENT_STARTED: (e) => `A2A · ${e.name}` };
+    // One chip per agent consulted (A2A) and per MCP tool it used; ✓ when finished.
+    const shortName = (n) => String(n || "").replace(/ agent\b/i, "").replace(/\s*\(RAG\)/, " (RAG)");
 
     async function askAgents(q, k) {
       const div = document.createElement("div"); div.className = "msg bot";
       const ans = document.createElement("span"); ans.textContent = "…";
       const steps = document.createElement("div"); steps.className = "steps";
-      const foot = document.createElement("span"); foot.className = "foot"; foot.textContent = "AI agents working (AG-UI)…";
+      const foot = document.createElement("span"); foot.className = "foot"; foot.textContent = "Emmanuel agent is choosing the agents (AG-UI)…";
       div.append(ans, steps, foot); $("chat").appendChild(div); div.scrollIntoView({ block: "nearest" });
-      const open = {};
+      const open = {}, tools = new Set();
+      const chip = (id, text, cls = "") => {
+        const s = document.createElement("span"); s.className = `step ${cls}`.trim(); s.textContent = text;
+        steps.appendChild(s); open[id] = s; return s;
+      };
       const messages = chat.slice(-6).map((m, i) => ({ id: `h${i}`, role: m.role === "user" ? "user" : "assistant", content: m.text }))
         .concat([{ id: `q${Date.now()}`, role: "user", content: q }]);
       try {
         const r = await runAgents(messages, k, (ev, text) => {
-          const label = STEP_LABEL[ev.type] && STEP_LABEL[ev.type](ev);
-          if (label && !(ev.type === "STEP_STARTED" && /^(Ask the|Retrieve)/.test(label))) {
-            const s = document.createElement("span"); s.className = "step"; s.textContent = label; steps.appendChild(s);
-            open[ev.toolCallId || ev.subagentRunId || label] = s;
-          }
-          if (ev.type === "STEP_STARTED" && /^Retrieve/.test(ev.stepName)) open.rag = steps.appendChild(Object.assign(document.createElement("span"), { className: "step", textContent: "RAG · knowledge search" }));
-          if (ev.type === "TOOL_CALL_RESULT" && open[ev.toolCallId]) open[ev.toolCallId].classList.add("done");
+          if (ev.type === "SUBAGENT_STARTED") chip(ev.subagentRunId, /^Major/.test(ev.name) ? "Major · review" : `A2A · ${shortName(ev.name)}`, "agent");
           if (ev.type === "SUBAGENT_FINISHED" && open[ev.subagentRunId]) open[ev.subagentRunId].classList.add("done");
-          if (ev.type === "STEP_FINISHED" && /^Retrieve/.test(ev.stepName) && open.rag) open.rag.classList.add("done");
-          if (ev.type === "STEP_FINISHED" && open[ev.stepName]) open[ev.stepName].classList.add("done");
+          if (ev.type === "TOOL_CALL_START" && !tools.has(ev.toolCallName)) { tools.add(ev.toolCallName); chip(ev.toolCallId, `MCP · ${ev.toolCallName}`); }
+          if (ev.type === "TOOL_CALL_END" && open[ev.toolCallId]) open[ev.toolCallId].classList.add("done");
+          if (ev.type === "STEP_FINISHED" && /choose agents/.test(ev.stepName)) foot.textContent = "Agents are answering…";
           if (ev.type === "TEXT_MESSAGE_CONTENT") ans.textContent = text;
         });
-        const st = r.state || {};
-        const src = [...new Set(st.sources || [])].slice(0, 4).join("; ");
-        foot.textContent = `AI agents (AG-UI → A2A → MCP + RAG) · ${st.model || ""} · data: ${st.data_mode || "?"}` +
-          (src ? ` · sources: ${src}` : "");
+        const st = r.state || {}, rv = st.review || {};
+        const review = rv.numbers_total !== undefined
+          ? `Major agent: ${rv.approved ? "✓ approved" : "checked"}, ${rv.numbers_checked}/${rv.numbers_total} numbers found in the data` : "";
+        const src = [...new Set(st.sources || [])].slice(0, 3).join("; ");
+        foot.textContent = [`Emmanuel agent asked ${(st.agents || []).map(shortName).join(", ") || "the agents"}`, review,
+          st.model, `data: ${st.data_mode || "?"}`, src && `sources: ${src}`, st.note].filter(Boolean).join(" · ");
         chat.push({ role: "user", text: q }, { role: "bot", text: r.text });
         return true;
       } catch (e) {
