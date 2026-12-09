@@ -188,14 +188,45 @@ window.GreenhouseAI = (() => {
       $("key").addEventListener("change", showStatus);
     }
 
-    // One chip per agent consulted (A2A) and per MCP tool it used; ✓ when finished.
+    // Every part of an agent answer is labelled with the agent that wrote it.
     const shortName = (n) => String(n || "").replace(/ agent\b/i, "").replace(/\s*\(RAG\)/, " (RAG)");
+    const AGENT_ICON = { climate: "🌡", controller: "⚙", crop: "🌱", energy: "⚡", knowledge: "📚", coach: "🧭" };
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+
+    function renderTeamAnswer(div, text, st, steps) {
+      div.innerHTML = "";
+      const rv = st.review || {}, parts = st.contributions || [];
+      div.appendChild(el("div", "who lead", `★ Emmanuel agent asked: ${parts.map((p) => shortName(p.agent)).join(", ") || "the agents"}`));
+      if (st.combined_by_ai) {
+        const box = el("div", "part"); box.append(el("div", "agent-name lead", "★ Emmanuel agent · combined answer"), el("div", "", text));
+        div.appendChild(box);
+        const each = el("details", "each"); each.appendChild(el("summary", "", "What each agent said"));
+        parts.forEach((p) => { const b = el("div", "part small"); b.append(el("div", `agent-name a-${p.key}`, `${AGENT_ICON[p.key] || "•"} ${p.agent}`), el("div", "", p.brief)); each.appendChild(b); });
+        div.appendChild(each);
+      } else {
+        parts.forEach((p) => {
+          const b = el("div", "part"); b.append(el("div", `agent-name a-${p.key}`, `${AGENT_ICON[p.key] || "•"} ${p.agent}`), el("div", "", p.brief));
+          div.appendChild(b);
+        });
+      }
+      if (rv.numbers_total !== undefined) {
+        div.appendChild(el("div", `who review ${rv.approved ? "ok" : "warn"}`,
+          `🛡 Major agent: ${rv.approved ? "✓ checked" : "⚠ not approved"} — ${rv.numbers_checked}/${rv.numbers_total} numbers match the data` +
+          (st.note ? `. ${st.note}` : "")));
+      }
+      const how = el("details", "how"); how.appendChild(el("summary", "", "How this answer was made"));
+      how.appendChild(steps);
+      const src = [...new Set(st.sources || [])].slice(0, 4).join("; ");
+      how.appendChild(el("span", "foot", [st.combined_by_ai ? `wording: ${st.model}` : "wording: the agents' own answers (no AI key)",
+        `data: ${st.data_mode || "?"}`, src && `sources: ${src}`, "protocols: AG-UI → A2A → MCP"].filter(Boolean).join(" · ")));
+      div.appendChild(how);
+    }
 
     async function askAgents(q, k) {
-      const div = document.createElement("div"); div.className = "msg bot";
+      const div = document.createElement("div"); div.className = "msg bot team";
       const ans = document.createElement("span"); ans.textContent = "…";
       const steps = document.createElement("div"); steps.className = "steps";
-      const foot = document.createElement("span"); foot.className = "foot"; foot.textContent = "Emmanuel agent is choosing the agents (AG-UI)…";
+      const foot = document.createElement("span"); foot.className = "foot"; foot.textContent = "★ Emmanuel agent is choosing the agents…";
       div.append(ans, steps, foot); $("chat").appendChild(div); div.scrollIntoView({ block: "nearest" });
       const open = {}, tools = new Set();
       const chip = (id, text, cls = "") => {
@@ -210,15 +241,13 @@ window.GreenhouseAI = (() => {
           if (ev.type === "SUBAGENT_FINISHED" && open[ev.subagentRunId]) open[ev.subagentRunId].classList.add("done");
           if (ev.type === "TOOL_CALL_START" && !tools.has(ev.toolCallName)) { tools.add(ev.toolCallName); chip(ev.toolCallId, `MCP · ${ev.toolCallName}`); }
           if (ev.type === "TOOL_CALL_END" && open[ev.toolCallId]) open[ev.toolCallId].classList.add("done");
-          if (ev.type === "STEP_FINISHED" && /choose agents/.test(ev.stepName)) foot.textContent = "Agents are answering…";
+          if (ev.type === "STEP_FINISHED" && /choose agents/.test(ev.stepName)) foot.textContent = "The chosen agents are answering…";
+          if (ev.type === "SUBAGENT_STARTED" && /^Major/.test(ev.name)) foot.textContent = "🛡 Major agent is checking the answer…";
           if (ev.type === "TEXT_MESSAGE_CONTENT") ans.textContent = text;
         });
-        const st = r.state || {}, rv = st.review || {};
-        const review = rv.numbers_total !== undefined
-          ? `Major agent: ${rv.approved ? "✓ approved" : "checked"}, ${rv.numbers_checked}/${rv.numbers_total} numbers found in the data` : "";
-        const src = [...new Set(st.sources || [])].slice(0, 3).join("; ");
-        foot.textContent = [`Emmanuel agent asked ${(st.agents || []).map(shortName).join(", ") || "the agents"}`, review,
-          st.model, `data: ${st.data_mode || "?"}`, src && `sources: ${src}`, st.note].filter(Boolean).join(" · ");
+        const st = r.state || {};
+        if (st.contributions) renderTeamAnswer(div, r.text, st, steps);
+        else foot.textContent = "Answer from the AI agents";
         chat.push({ role: "user", text: q }, { role: "bot", text: r.text });
         return true;
       } catch (e) {

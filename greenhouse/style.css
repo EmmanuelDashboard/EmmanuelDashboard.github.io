@@ -125,6 +125,26 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .step { font-size: .72rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); white-space: nowrap; }
 .step.done { border-color: var(--accent); color: var(--accent); }
 .step.agent { font-weight: 600; }
+
+/* team answer: each part labelled with its agent */
+.msg.team { white-space: normal; display: grid; gap: 8px; }
+.msg.team .who { font-size: .8rem; color: var(--muted); }
+.msg.team .who.lead { font-weight: 600; color: var(--accent); }
+.msg.team .who.review { font-weight: 600; }
+.msg.team .who.review.ok { color: var(--ok); }
+.msg.team .who.review.warn { color: #b34a00; }
+.msg.team .part { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; }
+.msg.team .part.small { font-size: .9rem; margin-top: 6px; }
+.msg.team .agent-name { font-size: .8rem; font-weight: 700; margin-bottom: 2px; color: var(--ink); }
+.msg.team .agent-name.lead { color: var(--accent); }
+.msg.team .part:has(.a-climate) { border-left-color: #E69F00; }
+.msg.team .part:has(.a-controller) { border-left-color: #0072B2; }
+.msg.team .part:has(.a-crop) { border-left-color: #009E73; }
+.msg.team .part:has(.a-energy) { border-left-color: #D55E00; }
+.msg.team .part:has(.a-knowledge) { border-left-color: #CC79A7; }
+.msg.team .part:has(.a-coach) { border-left-color: #56B4E9; }
+.msg.team details summary { cursor: pointer; font-size: .8rem; color: var(--muted); }
+.msg.team details .steps { margin-top: 6px; }
 .step.done::before { content: "✓ "; }
 
 /* Architecture tab */
