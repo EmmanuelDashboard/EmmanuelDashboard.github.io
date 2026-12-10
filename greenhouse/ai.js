@@ -93,7 +93,7 @@ window.GreenhouseAI = (() => {
     [/\b(cell ?phone|phone|mobile|smartphone|tablet|android|iphone)\b/i,
       "Yes. The Season dashboard and the Live page work in any phone or tablet browser, with no app to install. Voice " +
       "works in Chrome (Android) and Safari (iPhone). After the password is entered, the AI agent team answers on phones, " +
-      "tablets and computers through a secure link while the research laptop is on; otherwise AI-worded answers from the data."],
+      "tablets and computers from the AI-CEA cloud server, with no laptop needed."],
     [/\b(demo|demonstration|presentation|professional researchers?)\b/i,
       "Yes, as a research prototype and demonstrator: economic MPC climate control, explainable AI answers, a " +
       "multi-agent system (A2A, MCP, AG-UI), RAG, voice and a reinforcement-learning baseline. Its limits should be " +

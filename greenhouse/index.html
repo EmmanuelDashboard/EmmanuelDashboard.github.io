@@ -8,7 +8,7 @@
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#0072B2">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230072B2'/%3E%3Cpath d='M6 26V14l10-7 10 7v12z' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M16 25c0-5 2-8 6-9-1 5-3 8-6 9zm0 0c0-4-2-6-5-7 1 4 2 6 5 7z' fill='%2366d19e'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=20261209f">
+  <link rel="stylesheet" href="style.css?v=20261209g">
 </head>
 <body>
   <header class="top">
@@ -145,14 +145,13 @@
             <p class="muted" id="share-msg"></p>
           </div>
           <hr class="sep">
-          <label class="check"><input type="checkbox" id="use-agents"> Use the AI agents on the research laptop
+          <label class="check"><input type="checkbox" id="use-agents"> Use the AI agent team
             (AG-UI · A2A · MCP · RAG)</label>
           <label class="field">Agents address
             <input type="url" id="agents-url" value="http://127.0.0.1:8765" autocomplete="off">
           </label>
           <div class="row"><button class="btn ghost" id="agents-check" type="button">Check agents</button></div>
-          <p class="muted" id="agents-msg">Works on the laptop that runs the agents: open the Engine folder and
-            double-click "Start AI agents".</p>
+          <p class="muted" id="agents-msg">Connects by itself on every device: to the AI-CEA cloud server, or to the agents on this laptop when they run.</p>
         </details>
         <p class="note agents-banner" id="agents-banner" hidden>★ Answers come from the <b>AI agent team</b>: the
           Emmanuel agent picks the right agents and the Major agent checks every answer.</p>
@@ -333,14 +332,14 @@
               <tr><td>Climate controller</td><td>Economic MPC (CasADi + IPOPT), 15-min step, 6-h plan, shadow prices</td><td><span class="chip ok">Running</span> in the digital twin</td></tr>
               <tr><td>Ask tab</td><td>Instant answers from the data; optional Gemini wording</td><td><span class="chip ok">Online</span></td></tr>
               <tr><td>Voice</td><td>Speak a question (browser speech recognition) and hear the answer (speech synthesis); say an agent's name ("Coach, …") to ask that agent directly</td><td><span class="chip ok">Online</span> Edge, Chrome, Safari</td></tr>
-              <tr><td>AI agent team</td><td>Emmanuel agent (lead), Major agent (reviewer), Climate Monitor, Controller Explainer, Crop &amp; Yield, Energy &amp; Cost, Outlook, Knowledge (RAG), CEA Expert, Coach, Help · A2A 1.0 (Agent Cards, JSON-RPC)</td><td><span class="chip">All devices · laptop on</span></td></tr>
-              <tr><td>Agent protocols</td><td>AG-UI 1.0 event stream to the Ask tab · MCP server with 11 tools (Streamable HTTP)</td><td><span class="chip">All devices · laptop on</span></td></tr>
-              <tr><td>Answer review</td><td>Major agent: every number must be found in the agents' data; no advice to override the controller; general answers are checked for safety</td><td><span class="chip">All devices · laptop on</span></td></tr>
-              <tr><td>CEA expertise</td><td>CEA Expert agent: professional guidance for greenhouses, vertical farms and plant factories (crop climate targets, VPD, light, CO2, hydroponics, energy, pests, control and AI, economics) and recommendations for researchers, engineers, developers and growers, from a curated CEA handbook (RAG)</td><td><span class="chip">All devices · laptop on</span></td></tr>
-              <tr><td>Outlook</td><td>Outlook agent: heating, CO2, costs, temperatures and harvest dates for the coming weeks and months (or past periods) from the digital twin; a projection, not a certainty; covers the 151-day season</td><td><span class="chip">All devices · laptop on</span></td></tr>
-              <tr><td>Questions outside the data</td><td>Help agent answers questions about the platform (who developed it, phones, passwords, voice, limits); other questions get a short general answer, and complex ones are referred to Emmanuel, the researcher who developed AI-CEA</td><td><span class="chip">All devices · laptop on</span></td></tr>
+              <tr><td>AI agent team</td><td>Emmanuel agent (lead), Major agent (reviewer), Climate Monitor, Controller Explainer, Crop &amp; Yield, Energy &amp; Cost, Outlook, Knowledge (RAG), CEA Expert, Coach, Help · A2A 1.0 (Agent Cards, JSON-RPC)</td><td><span class="chip">All devices · cloud</span></td></tr>
+              <tr><td>Agent protocols</td><td>AG-UI 1.0 event stream to the Ask tab · MCP server with 11 tools (Streamable HTTP)</td><td><span class="chip">All devices · cloud</span></td></tr>
+              <tr><td>Answer review</td><td>Major agent: every number must be found in the agents' data; no advice to override the controller; general answers are checked for safety</td><td><span class="chip">All devices · cloud</span></td></tr>
+              <tr><td>CEA expertise</td><td>CEA Expert agent: professional guidance for greenhouses, vertical farms and plant factories (crop climate targets, VPD, light, CO2, hydroponics, energy, pests, control and AI, economics) and recommendations for researchers, engineers, developers and growers, from a curated CEA handbook (RAG)</td><td><span class="chip">All devices · cloud</span></td></tr>
+              <tr><td>Outlook</td><td>Outlook agent: heating, CO2, costs, temperatures and harvest dates for the coming weeks and months (or past periods) from the digital twin; a projection, not a certainty; covers the 151-day season</td><td><span class="chip">All devices · cloud</span></td></tr>
+              <tr><td>Questions outside the data</td><td>Help agent answers questions about the platform (who developed it, phones, passwords, voice, limits); other questions get a short general answer, and complex ones are referred to Emmanuel, the researcher who developed AI-CEA</td><td><span class="chip">All devices · cloud</span></td></tr>
               <tr><td>Password change</td><td>Season: the data is encrypted again with the new password on the research laptop · Live: each user changes their own sign-in password</td><td><span class="chip ok">Online</span></td></tr>
-              <tr><td>RAG</td><td>BM25 retrieval over grower guides and 2,616 season facts; answers use only retrieved facts</td><td><span class="chip">All devices · laptop on</span></td></tr>
+              <tr><td>RAG</td><td>BM25 retrieval over grower guides and 2,616 season facts; answers use only retrieved facts</td><td><span class="chip">All devices · cloud</span></td></tr>
               <tr><td>RL controller</td><td>PPO (Stable-Baselines3) in a Gymnasium environment of the same model, weather and prices</td><td><span class="chip warn">In development</span> first result below</td></tr>
               <tr><td>Sensor box</td><td>Raspberry Pi uploader (temperature, humidity, CO₂, light)</td><td><span class="chip warn">Planned</span></td></tr>
             </tbody>
@@ -394,7 +393,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <script src="ai.js?v=20261209f"></script>
-  <script src="app.js?v=20261209f"></script>
+  <script src="ai.js?v=20261209g"></script>
+  <script src="app.js?v=20261209g"></script>
 </body>
 </html>
