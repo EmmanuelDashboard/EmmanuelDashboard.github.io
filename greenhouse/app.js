@@ -60,7 +60,7 @@ async function tryUnlock(pw, keep) {
   try {
     const data = await decryptData(pw);
     saved.set(pw, keep);
-    $("lock").hidden = true; $("app").hidden = false; $("lock-btn").hidden = false;
+    $("lock").hidden = true; $("app").hidden = false; $("lock-btn").hidden = false; $("pwc-open2").hidden = false;
     start(data);
   } catch (e) {
     if (e.wrong) { saved.clear(); msg.textContent = "Wrong password. Please try again."; $("pw").select(); }
@@ -68,7 +68,46 @@ async function tryUnlock(pw, keep) {
   } finally { btn.disabled = false; }
 }
 
+// ---------------- change the dashboard password (re-encrypted and published by the research laptop)
+function setupPasswordChange() {
+  const card = $("pwc"), msg = $("pwc-msg");
+  const toggle = () => { card.hidden = !card.hidden; msg.textContent = ""; if (!card.hidden) { card.scrollIntoView({ block: "start" }); $("pwc-cur").focus(); } };
+  $("pwc-open").addEventListener("click", toggle);
+  $("pwc-open2").addEventListener("click", toggle);
+  $("pwc-cancel").addEventListener("click", () => { card.hidden = true; });
+  $("pwc-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const cur = $("pwc-cur").value.trim(), n1 = $("pwc-new").value.trim(), n2 = $("pwc-new2").value.trim();
+    if (!cur || !n1 || !n2) { msg.textContent = "Fill in all three boxes."; return; }
+    if (n1 !== n2) { msg.textContent = "The two new passwords are different."; return; }
+    if (n1.length < 8 || !/^[\x20-\x7E]+$/.test(n1)) { msg.textContent = "Use at least 8 characters: English letters, numbers and symbols."; return; }
+    if (n1 === cur) { msg.textContent = "The new password is the same as the current one."; return; }
+    msg.textContent = "Checking the current password…";
+    try { await decryptData(cur); }
+    catch (e) { msg.textContent = e.wrong ? "The current password is not correct." : `Could not check the password (${e.message}).`; return; }
+    const mobile = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+    if (mobile) { msg.textContent = "Password changes are made on the research laptop, because it encrypts and publishes the data. Open this page there."; return; }
+    let url = "http://127.0.0.1:8765";
+    try { const s = JSON.parse(localStorage.getItem("ghAgents") || "null"); if (s && s.url) url = s.url.replace(/\/+$/, ""); } catch { /* blocked */ }
+    $("pwc-save").disabled = true;
+    msg.textContent = "Changing the password: encrypting and publishing the data (about one minute)…";
+    try {
+      const r = await fetch(`${url}/admin/password`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current: cur, new: n1 }) });
+      const d = await r.json().catch(() => ({}));
+      if (d.ok) {
+        saved.clear(); ["pwc-cur", "pwc-new", "pwc-new2"].forEach((id) => { $(id).value = ""; });
+        msg.textContent = `✓ ${d.message} Remember the new password; this device will ask for it next time.`;
+      } else msg.textContent = d.error || `The laptop could not change the password (${r.status}).`;
+    } catch {
+      msg.textContent = "Could not reach the research laptop. On the laptop: start \"Start AI agents\" (Engine folder) and allow " +
+        "local network access for this site, then try again. Or use \"Set dashboard password\" in the Engine folder.";
+    } finally { $("pwc-save").disabled = false; }
+  });
+}
+
 function boot() {
+  setupPasswordChange();
   $("lock-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const pw = $("pw").value.trim();

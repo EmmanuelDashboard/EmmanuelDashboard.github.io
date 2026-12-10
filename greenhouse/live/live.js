@@ -759,10 +759,35 @@ function renderExamples() {
 }
 
 // ---------------- start
+// ---------------- change my sign-in password (Supabase account; works on any device)
+function setupPasswordChange() {
+  const card = $("lpw"), msg = $("lpw-msg");
+  $("lpw-open").addEventListener("click", () => { card.hidden = !card.hidden; msg.textContent = ""; if (!card.hidden) $("lpw-new").focus(); });
+  $("lpw-cancel").addEventListener("click", () => { card.hidden = true; });
+  $("lpw-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const n1 = $("lpw-new").value, n2 = $("lpw-new2").value;
+    if (!n1 || !n2) { msg.textContent = "Type the new password twice."; return; }
+    if (n1 !== n2) { msg.textContent = "The two passwords are different."; return; }
+    if (n1.length < 8) { msg.textContent = "Use at least 8 characters."; return; }
+    $("lpw-save").disabled = true; msg.textContent = "Changing…";
+    try {
+      await authed("/auth/v1/user", { method: "PUT", body: { password: n1 } });
+      $("lpw-new").value = ""; $("lpw-new2").value = "";
+      msg.textContent = "✓ Password changed. Use the new password next time you sign in.";
+    } catch (e) {
+      msg.textContent = /reauthenticat|recent/i.test(e.message)
+        ? "For safety, sign out and sign in again, then change the password within a few minutes."
+        : `The password was not changed: ${e.message}`;
+    } finally { $("lpw-save").disabled = false; }
+  });
+}
+
 function boot() {
   if (!CFG.url || !CFG.key) { show("off"); return; }
   $("signin-form").addEventListener("submit", signIn);
   $("signout").addEventListener("click", () => signOut());
+  setupPasswordChange();
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("topic").addEventListener("change", renderFacts);
   if (window.GreenhouseAI) {

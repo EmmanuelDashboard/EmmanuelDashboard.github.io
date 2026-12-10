@@ -16,7 +16,8 @@ window.GreenhouseAI = (() => {
 
   const system = (dataNote) => "You answer greenhouse growers in one or two short sentences (at most 40 words). " +
     "Use only the facts given in the message; keep every number and unit exactly as given; never add numbers. " +
-    "Use plain words, no jargon. If the facts do not answer the question, say briefly what the data shows instead. " +
+    "Use plain words, no jargon. If the facts do not answer the question, say so briefly without listing unrelated " +
+    "numbers, and suggest consulting Emmanuel, the researcher who developed the platform. " +
     "Say 'indoor' and 'outdoor' (not inside/outside). Answer in the language of the question. " + dataNote;
 
   function rankModels(names) {
@@ -78,6 +79,30 @@ window.GreenhouseAI = (() => {
     }
     throw last || new Error("no answer");
   }
+
+  /* Questions about the platform itself (answered without the agents, e.g. on a phone). Same facts as the Help
+     agent's data/guides/about_ai_cea.md. */
+  const ABOUT = [
+    [/\b(who|whom)\b.*\b(develop|made|make|built|build|creat|design)|\bdeveloper\b|\bauthor\b/i,
+      "AI-CEA was developed by Emmanuel, a researcher working on artificial intelligence for controlled environment " +
+      "agriculture (greenhouses and vertical farms) in Canada. For detailed or research questions, please consult Emmanuel."],
+    [/\b(cell ?phone|phone|mobile|smartphone|tablet|android|iphone)\b/i,
+      "Yes. The Season dashboard and the Live page work in any phone or tablet browser, with no app to install. Voice " +
+      "works in Chrome (Android) and Safari (iPhone). The full AI agent team runs on the research laptop, so on a phone " +
+      "you get the quick answers from the data."],
+    [/\b(demo|demonstration|presentation|professional researchers?)\b/i,
+      "Yes, as a research prototype and demonstrator: economic MPC climate control, explainable AI answers, a " +
+      "multi-agent system (A2A, MCP, AG-UI), RAG, voice and a reinforcement-learning baseline. Its limits should be " +
+      "stated: simulated data, placeholder prices, early-stage RL, not yet validated in a commercial greenhouse. For " +
+      "collaborations, please consult Emmanuel."],
+    [/\bpassword\b/i, "Season dashboard: use \"Change password\" (on the research laptop). Live page: sign in and use " +
+      "\"Change password\" next to \"Sign out\"."],
+    [/\b(voice|microphone)\b/i, "Tap the microphone in the Ask tab and speak; the answer is read aloud. Tick \"Read " +
+      "answers aloud\" to hear answers to typed questions too."],
+    [/\b(real data|data real|real sensors?)\b/i, "For now the readings come from a greenhouse simulation replayed in " +
+      "real time as sensor readings; a real sensor box is planned."],
+  ];
+  const aboutAnswer = (q) => { const m = ABOUT.find(([re]) => re.test(q)); return m ? m[1] : null; };
 
   function storedKey() {
     try { return localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || ""; } catch { return ""; }
@@ -205,7 +230,7 @@ window.GreenhouseAI = (() => {
 
     // Every part of an agent answer is labelled with the agent that wrote it.
     const shortName = (n) => String(n || "").replace(/ agent\b/i, "").replace(/\s*\(RAG\)/, " (RAG)");
-    const AGENT_ICON = { climate: "🌡", controller: "⚙", crop: "🌱", energy: "⚡", knowledge: "📚", coach: "🧭" };
+    const AGENT_ICON = { climate: "🌡", controller: "⚙", crop: "🌱", energy: "⚡", knowledge: "📚", coach: "🧭", help: "❓" };
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
     function renderTeamAnswer(div, text, st, steps) {
@@ -220,13 +245,16 @@ window.GreenhouseAI = (() => {
         div.appendChild(each);
       } else {
         parts.forEach((p) => {
-          const b = el("div", "part"); b.append(el("div", `agent-name a-${p.key}`, `${AGENT_ICON[p.key] || "•"} ${p.agent}`), el("div", "", p.brief));
+          const label = `${AGENT_ICON[p.key] || "•"} ${p.agent}` + (p.general ? " · general answer (not from your greenhouse data)" : "");
+          const b = el("div", "part"); b.append(el("div", `agent-name a-${p.key}`, label), el("div", "", p.brief));
           div.appendChild(b);
         });
       }
       if (rv.numbers_total !== undefined) {
         div.appendChild(el("div", `who review ${rv.approved ? "ok" : "warn"}`,
-          `🛡 Major agent: ${rv.approved ? "✓ checked" : "⚠ not approved"} — ${rv.numbers_checked}/${rv.numbers_total} numbers match the data` +
+          `🛡 Major agent: ${rv.approved ? "✓ checked" : "⚠ not approved"} — ` +
+          (rv.general ? "general answer, checked for safety" : rv.numbers_total === 0 ? "no numbers to verify, checked for safety"
+            : `${rv.numbers_checked}/${rv.numbers_total} numbers match the data`) +
           (st.note ? `. ${st.note}` : "")));
       }
       const how = el("details", "how"); how.appendChild(el("summary", "", "How this answer was made"));
@@ -301,8 +329,8 @@ window.GreenhouseAI = (() => {
       const parts = st.contributions || [], rv = st.review || {};
       const body = st.combined_by_ai ? `Emmanuel agent says: ${text}`
         : parts.map((p) => `${p.agent} says: ${p.brief}`).join(" ");
-      const check = rv.numbers_total !== undefined ? ` Major agent: ${rv.approved ? "checked" : "not approved"}, ` +
-        `${rv.numbers_checked} of ${rv.numbers_total} numbers match the data.` : "";
+      const check = rv.numbers_total === undefined ? "" : rv.general ? " This is a general answer, not from your greenhouse data."
+        : ` Major agent: ${rv.approved ? "checked" : "not approved"}, ${rv.numbers_checked} of ${rv.numbers_total} numbers match the data.`;
       return `Emmanuel agent asked ${parts.map((p) => p.agent).join(" and ") || "the agents"}. ${body}${check}`;
     }
 
@@ -352,6 +380,11 @@ window.GreenhouseAI = (() => {
       const quick = answer(q), k = $("key").value.trim() || storedKey();
       if (agentsOn && await askAgents(q, k, spoken)) return;
       const agentsNote = agentsOn ? "The AI agents on the laptop were not reachable, so: " : "";
+      const about = aboutAnswer(q);
+      if (about) {                                     // a question about the platform itself
+        bubble("bot", about, agentsNote + "About AI-CEA");
+        chat.push({ role: "user", text: q }, { role: "bot", text: about }); say(about, spoken); return;
+      }
       if (!k) {
         bubble("bot", quick, agentsNote + "Instant answer from the data. Add a free Gemini key in Connect AI for answers in natural words.");
         chat.push({ role: "user", text: q }, { role: "bot", text: quick }); say(quick, spoken); return;

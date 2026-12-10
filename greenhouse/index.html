@@ -18,9 +18,32 @@
     </div>
     <div class="top-actions">
       <a class="btn ghost slim" href="live/">Live</a>
+      <button class="btn ghost slim" id="pwc-open2" type="button" hidden>Password</button>
       <button class="btn ghost slim" id="lock-btn" type="button" hidden>Lock</button>
     </div>
   </header>
+
+  <section class="card" id="pwc" hidden aria-label="Change password">
+    <h2>Change the dashboard password</h2>
+    <p class="muted">Done on the research laptop: the season data is encrypted again with the new password and
+      published (about one minute). Use at least 8 characters (English letters, numbers, symbols).</p>
+    <form id="pwc-form">
+      <label class="field">Current password
+        <input type="password" id="pwc-cur" autocomplete="current-password">
+      </label>
+      <label class="field">New password
+        <input type="password" id="pwc-new" autocomplete="new-password">
+      </label>
+      <label class="field">New password again
+        <input type="password" id="pwc-new2" autocomplete="new-password">
+      </label>
+      <div class="row">
+        <button class="btn" type="submit" id="pwc-save">Change password</button>
+        <button class="btn ghost" type="button" id="pwc-cancel">Cancel</button>
+      </div>
+      <p class="muted" id="pwc-msg" role="alert"></p>
+    </form>
+  </section>
 
   <section class="card" id="lock" aria-label="Password">
     <h2>Private research dashboard</h2>
@@ -29,7 +52,10 @@
         <input type="password" id="pw" autocomplete="current-password" autofocus>
       </label>
       <label class="check"><input type="checkbox" id="pw-remember"> Keep me signed in on this device</label>
-      <button class="btn" type="submit" id="unlock">Open dashboard</button>
+      <div class="row">
+        <button class="btn" type="submit" id="unlock">Open dashboard</button>
+        <button class="btn ghost" type="button" id="pwc-open">Change password</button>
+      </div>
       <p class="muted" id="lock-msg" role="alert"></p>
     </form>
   </section>
@@ -151,7 +177,7 @@
 
       <section class="tab" id="tab-architecture">
         <h2>System architecture</h2>
-        <p class="muted">An economic model predictive controller (MPC) makes every climate decision. A team of eight
+        <p class="muted">An economic model predictive controller (MPC) makes every climate decision. A team of nine
           AI agents reads the data, retrieves knowledge and explains; they never control the greenhouse. The
           <b>Emmanuel agent</b> leads: it picks the right specialists for each question and the <b>Major agent</b>
           reviews every answer before it is shown. The layers talk through open protocols (<b class="acc">blue</b>),
@@ -159,9 +185,9 @@
         <svg class="arch" viewBox="0 0 420 824" role="img" aria-labelledby="arch-t arch-d">
           <title id="arch-t">Architecture of AI-Assisted Intelligent Controlled Environment Agriculture (AI-CEA)</title>
           <desc id="arch-d">From top to bottom: the grower's browser; the dashboards; through AG-UI the Emmanuel agent
-            (lead), which uses an LLM and is checked by the Major agent (reviewer); over A2A six specialist agents
-            (Climate Monitor, Controller Explainer, Crop and Yield, Energy and Cost, Knowledge with RAG, Coach); the
-            greenhouse MCP server with eight tools; RAG knowledge and the live database; the season simulation and
+            (lead), which uses an LLM and is checked by the Major agent (reviewer); over A2A seven specialist agents
+            (Climate Monitor, Controller Explainer, Crop and Yield, Energy and Cost, Knowledge with RAG, Coach, Help);
+            the greenhouse MCP server with nine tools; RAG knowledge and the live database; the season simulation and
             the sensor readings; the economic MPC and the RL policy; the lettuce greenhouse digital twin.</desc>
           <defs>
             <marker id="ah-m" class="mk-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
@@ -196,51 +222,57 @@
           <path class="ln pr" d="M282 237H298" marker-start="url(#ah-a)" marker-end="url(#ah-a)"/>
           <!-- A2A bus to the specialists -->
           <path class="ln pr" d="M197 262V282"/>
-          <path class="ln pr" d="M41 282H377"/>
+          <path class="ln pr" d="M37.5 282H382.5"/>
           <text class="tag" x="12" y="277">SPECIALISTS</text>
           <text class="p" x="206" y="276">A2A · Agent Cards</text>
-          <path class="ln pr" d="M41 282V298" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M108 282V298" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M175 282V298" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M242 282V298" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M309 282V298" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M376 282V298" marker-end="url(#ah-a)"/>
-          <rect class="box key" x="10" y="300" width="63" height="52" rx="7"/>
-          <text class="t2" x="41" y="317" text-anchor="middle">Climate</text>
-          <text class="t2" x="41" y="329" text-anchor="middle">Monitor</text>
-          <text class="s2" x="41" y="343" text-anchor="middle">now · alerts</text>
-          <rect class="box key" x="77" y="300" width="63" height="52" rx="7"/>
-          <text class="t2" x="108" y="317" text-anchor="middle">Controller</text>
-          <text class="t2" x="108" y="329" text-anchor="middle">Explainer</text>
-          <text class="s2" x="108" y="343" text-anchor="middle">why it acts</text>
-          <rect class="box key" x="144" y="300" width="63" height="52" rx="7"/>
-          <text class="t2" x="175" y="317" text-anchor="middle">Crop &amp;</text>
-          <text class="t2" x="175" y="329" text-anchor="middle">Yield</text>
-          <text class="s2" x="175" y="343" text-anchor="middle">harvest</text>
-          <rect class="box key" x="211" y="300" width="63" height="52" rx="7"/>
-          <text class="t2" x="242" y="317" text-anchor="middle">Energy &amp;</text>
-          <text class="t2" x="242" y="329" text-anchor="middle">Cost</text>
-          <text class="s2" x="242" y="343" text-anchor="middle">kWh · CAD</text>
-          <rect class="box key" x="278" y="300" width="63" height="52" rx="7"/>
-          <text class="t2" x="309" y="317" text-anchor="middle">Knowledge</text>
-          <text class="t2" x="309" y="329" text-anchor="middle">(RAG)</text>
-          <text class="s2" x="309" y="343" text-anchor="middle">guides · facts</text>
-          <rect class="box key" x="345" y="300" width="63" height="52" rx="7"/>
-          <text class="t2" x="376" y="317" text-anchor="middle">Coach</text>
-          <text class="t2" x="376" y="329" text-anchor="middle">agent</text>
-          <text class="s2" x="376" y="343" text-anchor="middle">tips · checks</text>
+          <path class="ln pr" d="M37.5 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M95 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M152.5 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M210 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M267.5 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M325 282V298" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M382.5 282V298" marker-end="url(#ah-a)"/>
+          <rect class="box key" x="10" y="300" width="55" height="52" rx="7"/>
+          <text class="t2 sm" x="37.5" y="317" text-anchor="middle">Climate</text>
+          <text class="t2 sm" x="37.5" y="329" text-anchor="middle">Monitor</text>
+          <text class="s2 sm" x="37.5" y="343" text-anchor="middle">now · alerts</text>
+          <rect class="box key" x="67.5" y="300" width="55" height="52" rx="7"/>
+          <text class="t2 sm" x="95" y="317" text-anchor="middle">Controller</text>
+          <text class="t2 sm" x="95" y="329" text-anchor="middle">Explainer</text>
+          <text class="s2 sm" x="95" y="343" text-anchor="middle">why it acts</text>
+          <rect class="box key" x="125" y="300" width="55" height="52" rx="7"/>
+          <text class="t2 sm" x="152.5" y="317" text-anchor="middle">Crop &amp;</text>
+          <text class="t2 sm" x="152.5" y="329" text-anchor="middle">Yield</text>
+          <text class="s2 sm" x="152.5" y="343" text-anchor="middle">harvest</text>
+          <rect class="box key" x="182.5" y="300" width="55" height="52" rx="7"/>
+          <text class="t2 sm" x="210" y="317" text-anchor="middle">Energy &amp;</text>
+          <text class="t2 sm" x="210" y="329" text-anchor="middle">Cost</text>
+          <text class="s2 sm" x="210" y="343" text-anchor="middle">kWh · CAD</text>
+          <rect class="box key" x="240" y="300" width="55" height="52" rx="7"/>
+          <text class="t2 sm" x="267.5" y="317" text-anchor="middle">Knowledge</text>
+          <text class="t2 sm" x="267.5" y="329" text-anchor="middle">(RAG)</text>
+          <text class="s2 sm" x="267.5" y="343" text-anchor="middle">guides · facts</text>
+          <rect class="box key" x="297.5" y="300" width="55" height="52" rx="7"/>
+          <text class="t2 sm" x="325" y="317" text-anchor="middle">Coach</text>
+          <text class="t2 sm" x="325" y="329" text-anchor="middle">agent</text>
+          <text class="s2 sm" x="325" y="343" text-anchor="middle">tips · checks</text>
+          <rect class="box key help" x="355" y="300" width="55" height="52" rx="7"/>
+          <text class="t2 sm" x="382.5" y="317" text-anchor="middle">Help</text>
+          <text class="t2 sm" x="382.5" y="329" text-anchor="middle">agent</text>
+          <text class="s2 sm" x="382.5" y="343" text-anchor="middle">platform FAQ</text>
           <!-- MCP -->
-          <path class="ln pr" d="M41 352V374" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M108 352V374" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M175 352V374" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M242 352V374" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M309 352V374" marker-end="url(#ah-a)"/>
-          <path class="ln pr" d="M376 352V374" marker-end="url(#ah-a)"/>
-          <text class="p" x="191" y="367">MCP</text>
+          <path class="ln pr" d="M37.5 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M95 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M152.5 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M210 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M267.5 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M325 352V374" marker-end="url(#ah-a)"/>
+          <path class="ln pr" d="M382.5 352V374" marker-end="url(#ah-a)"/>
+          <text class="p" x="164" y="367">MCP</text>
           <rect class="box key" x="10" y="376" width="400" height="58" rx="8"/>
-          <text class="t" x="210" y="395" text-anchor="middle">Greenhouse MCP server · 8 tools</text>
-          <text class="s" x="210" y="411" text-anchor="middle">latest_reading · readings_summary · controller_plan · controller_reasons</text>
-          <text class="s" x="210" y="425" text-anchor="middle">crop_status · energy_costs · search_knowledge (RAG) · season_summary</text>
+          <text class="t" x="210" y="395" text-anchor="middle">Greenhouse MCP server · 9 tools</text>
+          <text class="s tools" x="210" y="411" text-anchor="middle">latest_reading · readings_summary · controller_plan · controller_reasons</text>
+          <text class="s tools" x="210" y="425" text-anchor="middle">crop_status · energy_costs · search_knowledge (RAG) · platform_help · season_summary</text>
           <path class="ln" d="M150 434V474" marker-end="url(#ah-m)"/>
           <path class="ln" d="M312 434V474" marker-end="url(#ah-m)"/>
           <!-- knowledge & data -->
@@ -289,9 +321,11 @@
               <tr><td>Climate controller</td><td>Economic MPC (CasADi + IPOPT), 15-min step, 6-h plan, shadow prices</td><td><span class="chip ok">Running</span> in the simulation</td></tr>
               <tr><td>Ask tab</td><td>Instant answers from the data; optional Gemini wording</td><td><span class="chip ok">Online</span></td></tr>
               <tr><td>Voice</td><td>Speak a question (browser speech recognition) and hear the answer (speech synthesis); say an agent's name ("Coach, …") to ask that agent directly</td><td><span class="chip ok">Online</span> Edge, Chrome, Safari</td></tr>
-              <tr><td>AI agent team</td><td>Emmanuel agent (lead), Major agent (reviewer), Climate Monitor, Controller Explainer, Crop &amp; Yield, Energy &amp; Cost, Knowledge (RAG), Coach · A2A 1.0 (Agent Cards, JSON-RPC)</td><td><span class="chip">Laptop</span></td></tr>
-              <tr><td>Agent protocols</td><td>AG-UI 1.0 event stream to the Ask tab · MCP server with 8 tools (Streamable HTTP)</td><td><span class="chip">Laptop</span></td></tr>
-              <tr><td>Answer review</td><td>Major agent: every number must be found in the agents' data; no advice to override the controller</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>AI agent team</td><td>Emmanuel agent (lead), Major agent (reviewer), Climate Monitor, Controller Explainer, Crop &amp; Yield, Energy &amp; Cost, Knowledge (RAG), Coach, Help · A2A 1.0 (Agent Cards, JSON-RPC)</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>Agent protocols</td><td>AG-UI 1.0 event stream to the Ask tab · MCP server with 9 tools (Streamable HTTP)</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>Answer review</td><td>Major agent: every number must be found in the agents' data; no advice to override the controller; general answers are checked for safety</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>Questions outside the data</td><td>Help agent answers questions about the platform (who developed it, phones, passwords, voice, limits); other questions get a short general answer, and complex ones are referred to Emmanuel, the researcher who developed AI-CEA</td><td><span class="chip">Laptop</span></td></tr>
+              <tr><td>Password change</td><td>Season: the data is encrypted again with the new password on the research laptop · Live: each user changes their own sign-in password</td><td><span class="chip ok">Online</span></td></tr>
               <tr><td>RAG</td><td>BM25 retrieval over grower guides and 2,616 season facts; answers use only retrieved facts</td><td><span class="chip">Laptop</span></td></tr>
               <tr><td>RL controller</td><td>PPO (Stable-Baselines3) in a Gymnasium environment of the same model, weather and prices</td><td><span class="chip warn">In development</span> first result below</td></tr>
               <tr><td>Sensor box</td><td>Raspberry Pi uploader (temperature, humidity, CO₂, light)</td><td><span class="chip warn">Planned</span></td></tr>
@@ -309,6 +343,9 @@
           <li><b>Reviewed answers.</b> The Major agent checks each draft before it is shown: every number must appear
             in the agents' data (allowing rounding) and nothing may suggest overriding the controller. A rejected AI
             wording is replaced by the agents' own answer.</li>
+          <li><b>Honest limits.</b> Questions the greenhouse data cannot answer go to the Help agent or get a
+            general answer that is labelled as such, never numbers from unrelated data. Complex research questions
+            are referred to Emmanuel.</li>
           <li><b>Open protocols.</b> Any MCP client can use the greenhouse tools; any A2A agent can call any member of
             the team through its Agent Card; any AG-UI front end can show each step live.</li>
           <li><b>Fair RL comparison.</b> PPO is trained on February–May weather and tested on January (never seen in

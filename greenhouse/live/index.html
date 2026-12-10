@@ -46,8 +46,27 @@
   <div id="view" hidden>
     <div class="status-row">
       <p id="status"><span class="dot" id="dot"></span><span id="status-text">Loading…</span></p>
-      <button class="btn ghost slim" id="signout" type="button">Sign out</button>
+      <div class="top-actions">
+        <button class="btn ghost slim" id="lpw-open" type="button">Change password</button>
+        <button class="btn ghost slim" id="signout" type="button">Sign out</button>
+      </div>
     </div>
+    <section class="card" id="lpw" hidden aria-label="Change password">
+      <h2>Change my sign-in password</h2>
+      <form id="lpw-form">
+        <label class="field">New password
+          <input type="password" id="lpw-new" autocomplete="new-password">
+        </label>
+        <label class="field">New password again
+          <input type="password" id="lpw-new2" autocomplete="new-password">
+        </label>
+        <div class="row">
+          <button class="btn" type="submit" id="lpw-save">Change password</button>
+          <button class="btn ghost" type="button" id="lpw-cancel">Cancel</button>
+        </div>
+        <p class="muted" id="lpw-msg" role="alert"></p>
+      </form>
+    </section>
     <p class="note" id="sim-note" hidden>Sensor readings from the greenhouse simulation: the season simulation is
       replayed in real time (a reading every 20 seconds) until the real sensor box is connected.</p>
 
