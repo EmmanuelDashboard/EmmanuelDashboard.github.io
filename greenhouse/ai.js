@@ -266,11 +266,15 @@ window.GreenhouseAI = (() => {
         if (!linkFile || !($("key").value.trim() || storedKey())) return;
         try {
           const d = await (await fetch(linkFile, { cache: "no-cache" })).json();
-          if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test((d && d.url) || "")) return;
+          if (!/^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|onrender\.com)$/.test((d && d.url) || "")) return;
+          const cloud = /onrender\.com$/.test(d.url);
           $("agents-url").value = d.url;
-          const h = await agentsHealth(8000);
+          // The free cloud server sleeps when unused: the first visit wakes it (up to about a minute).
+          if (cloud) $("agents-msg").textContent = "Waking up the AI agent team in the cloud (up to one minute)…";
+          const h = await agentsHealth(cloud ? 90000 : 8000);
           agentsOn = true; agentCount = (h.agents || []).length; $("use-agents").checked = true;
-          $("agents-msg").textContent = `Connected through the secure link: ${agentCount} agents on the research laptop.`;
+          $("agents-msg").textContent = cloud ? `Connected: ${agentCount} agents on the AI-CEA cloud server.`
+            : `Connected through the secure link: ${agentCount} agents on the research laptop.`;
           showStatus();
         } catch { if (!agentsOn) $("agents-url").value = (saved && saved.url) || "http://127.0.0.1:8765"; }
       };
