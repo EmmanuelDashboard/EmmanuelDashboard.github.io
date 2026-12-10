@@ -1,5 +1,5 @@
 "use strict";
-/* Live greenhouse monitor. Signs in to the live database (Supabase Auth, e-mail + password) and shows
+/* Live CEA monitor. Signs in to the live database (Supabase Auth, e-mail + password) and shows
    the newest readings, sensor checks and charts. Plain fetch calls: no library besides Chart.js.
    Only e-mail addresses on the database's viewers list can read the data (row-level security). */
 
@@ -24,7 +24,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (v, d = 0) => (v === null || v === undefined || Number.isNaN(v) ? "–" : Number(v).toFixed(d));
 
-// ---------------- time formatting in the greenhouse's time zone
+// ---------------- time formatting in the controlled environment's time zone
 const tz = CFG.tz || undefined;
 const fTime = new Intl.DateTimeFormat("en-CA", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false });
 const fDay = new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "2-digit", month: "short" });
@@ -357,7 +357,7 @@ function why(r, L, up = r.heating_w_m2 >= L.heating_w_m2) {
     if (r.temp_out_c < L.temp_out_c - 1) reasons.push(`it gets colder outdoors (${f1(r.temp_out_c)} °C)`);
   } else {
     if (r.limit_temp_min < L.limit_temp_min - 0.5) reasons.push(`the lower night minimum (${r0(r.limit_temp_min)} °C) starts`);
-    if (r.radiation_w_m2 > L.radiation_w_m2 + 50) reasons.push("the sun warms the greenhouse");
+    if (r.radiation_w_m2 > L.radiation_w_m2 + 50) reasons.push("the sun warms the controlled environment");
     if (r.temp_out_c > L.temp_out_c + 1) reasons.push(`it gets milder outdoors (${f1(r.temp_out_c)} °C)`);
   }
   return reasons.length ? `because ${reasons.slice(0, 2).join(" and ")}` : "";
@@ -379,8 +379,8 @@ function forecastEvents() {
   const dosing = (r) => r.co2_supply_mg_m2_s > 0.01, sw = F.find((r) => dosing(r) !== dosing(L));
   if (sw) ev.push({ t: sw.t, x: `CO₂ dosing should ${dosing(sw) ? "start" : "stop"} around ${fTime.format(sw.t)} ${dosing(sw) ? "(daylight: it helps the lettuce grow)" : "(less light, so extra CO₂ helps less)"}.` });
   const cold = F.find((r) => r.temp_c < r.limit_temp_min - 0.3), warm = F.find((r) => r.temp_c > r.limit_temp_max + 0.3);
-  if (cold) ev.push({ t: cold.t, x: `The greenhouse may get a little too cold around ${fTime.format(cold.t)} (minimum ${r0(cold.limit_temp_min)} °C).` });
-  if (warm) ev.push({ t: warm.t, x: `The greenhouse may get too warm around ${fTime.format(warm.t)} (maximum ${r0(warm.limit_temp_max)} °C).` });
+  if (cold) ev.push({ t: cold.t, x: `The controlled environment may get a little too cold around ${fTime.format(cold.t)} (minimum ${r0(cold.limit_temp_min)} °C).` });
+  if (warm) ev.push({ t: warm.t, x: `The controlled environment may get too warm around ${fTime.format(warm.t)} (maximum ${r0(warm.limit_temp_max)} °C).` });
   if (!ev.length) ev.push({ t: F[0].t, x: `No big changes planned: indoor about ${span(Math.min(...F.map((r) => r.temp_c)), Math.max(...F.map((r) => r.temp_c)))} °C, heating about ${span(lo.heating_w_m2, hi.heating_w_m2)} W/m².` });
   return ev.sort((a, b) => a.t - b.t);
 }
@@ -396,7 +396,7 @@ function renderForecast() {
   }
   $("fc-events").innerHTML = forecastEvents().map((e) => `<li>${esc(e.x)}</li>`).join("");
   $("fc-note").textContent = `Plan made at ${fTime.format(fcMade())} by the controller (MPC). It is a plan, not a certainty: ` +
-    "it depends on the weather forecast and on how well the model fits the greenhouse." +
+    "it depends on the weather forecast and on how well the model fits the controlled environment." +
     (SIMULATION ? " In the digital twin the controller knew the weather exactly, so real plans will be less sure." : "") +
     (fcOld() ? " This plan is old: the sensor may have stopped." : "");
 }
@@ -519,12 +519,12 @@ function makeFacts() {
   // too cold / too warm
   for (const [i, j] of runs(rows, (r) => r.temp_c < r.limit_temp_min - 0.3, 5 * 60e3, join)) {
     const rs = seg(i, j), lo = minOf(rs, "temp_c"), sunrise = rs[0].radiation_w_m2 > 5 && rs[0].radiation_w_m2 < 150;
-    facts.push({ v: "temperature", t: rows[i].t, x: `${when(i, j)} the greenhouse was too cold: lowest ${f1(lo)} °C (minimum ${r0(rs[0].limit_temp_min)} °C) while it was ${f1(rs[0].temp_out_c)} °C outdoors` +
+    facts.push({ v: "temperature", t: rows[i].t, x: `${when(i, j)} the controlled environment was too cold: lowest ${f1(lo)} °C (minimum ${r0(rs[0].limit_temp_min)} °C) while it was ${f1(rs[0].temp_out_c)} °C outdoors` +
       (sunrise ? ", at sunrise when the higher daytime minimum starts and heating is catching up." : "; heating was " + r0(maxOf(rs, "heating_w_m2")) + " W/m² at most.") });
   }
   for (const [i, j] of runs(rows, (r) => r.temp_c > r.limit_temp_max + 0.3, 5 * 60e3, join)) {
     const rs = seg(i, j), hi = maxOf(rs, "temp_c"), warmOut = rs.filter((r) => r.temp_out_c > r.limit_temp_max).length > rs.length / 2;
-    facts.push({ v: "temperature", t: rows[i].t, x: `${when(i, j)} the greenhouse was too warm: highest ${f1(hi)} °C (maximum ${r0(rs[0].limit_temp_max)} °C)` +
+    facts.push({ v: "temperature", t: rows[i].t, x: `${when(i, j)} the controlled environment was too warm: highest ${f1(hi)} °C (maximum ${r0(rs[0].limit_temp_max)} °C)` +
       (warmOut ? ", because it was warmer outdoors than the limit." : `; the vents opened up to ${f1(maxOf(rs, "ventilation_mm_s"))} mm/s to cool it.`) });
   }
   // humidity held at its limit
@@ -555,12 +555,12 @@ function makeFacts() {
     const dMin = s1.Mn - s0.Mn, dOut = s1.To - s0.To, dSun = s1.Sun - s0.Sun;
     if (up && dMin >= 1) return `the higher daytime minimum (${r0(s1.Mn)} °C) started at sunrise`;
     const ahead = next.find((x) => x.Mn - s1.Mn >= 1);
-    if (up && ahead) return `the controller warmed the greenhouse ahead of the higher daytime minimum (${r0(Math.max(...next.map((x) => x.Mn)))} °C) that starts at sunrise`;
+    if (up && ahead) return `the controller warmed the controlled environment ahead of the higher daytime minimum (${r0(Math.max(...next.map((x) => x.Mn)))} °C) that starts at sunrise`;
     if (!up && dMin <= -1) return `the lower night minimum (${r0(s1.Mn)} °C) started`;
     if (up && dOut <= -1) return "it got colder outdoors";
     if (!up && dOut >= 1) return "it got milder outdoors";
     if (up && dSun <= -50) return "the sun went down";
-    if (!up && dSun >= 50) return "the sun warmed the greenhouse";
+    if (!up && dSun >= 50) return "the sun warmed the controlled environment";
     return null;
   };
   let a = 0;
@@ -683,10 +683,10 @@ function futureAnswer(ql) {
   }
   if (has("grow", "harvest", "yield", "weight", "lettuce")) return "The controller's plan covers the climate and the equipment, not lettuce growth. Ask about temperature, humidity, CO₂, heating or vents.";
   // temperature or general
-  if (at) return `${when} the greenhouse should be about ${r0(at.temp_c)} °C (allowed ${r0(at.limit_temp_min)}–${r0(at.limit_temp_max)} °C) with about ${r0(at.temp_out_c)} °C outdoors and heating at about ${r0(at.heating_w_m2)} W/m².` + made;
+  if (at) return `${when} the controlled environment should be about ${r0(at.temp_c)} °C (allowed ${r0(at.limit_temp_min)}–${r0(at.limit_temp_max)} °C) with about ${r0(at.temp_out_c)} °C outdoors and heating at about ${r0(at.heating_w_m2)} W/m².` + made;
   const lim = rows.find((r) => Math.abs(r.limit_temp_min - L.limit_temp_min) > 0.5);
   const cold = rows.find((r) => r.temp_c < r.limit_temp_min - 0.3), warm = rows.find((r) => r.temp_c > r.limit_temp_max + 0.3);
-  return `${when} the greenhouse should stay at about ${span(...ext("temp_c"))} °C while it is about ${span(...ext("temp_out_c"))} °C outdoors` +
+  return `${when} the controlled environment should stay at about ${span(...ext("temp_c"))} °C while it is about ${span(...ext("temp_out_c"))} °C outdoors` +
     (lim ? `; the ${lim.limit_temp_min > L.limit_temp_min ? "daytime" : "night"} limits (${r0(lim.limit_temp_min)}–${r0(lim.limit_temp_max)} °C) start around ${fTime.format(lim.t)}` : "") +
     (cold ? `; it may dip below the minimum around ${fTime.format(cold.t)}` : "") +
     (warm ? `; it may go above the maximum around ${fTime.format(warm.t)}` : "") + "." + made;
@@ -710,7 +710,7 @@ function liveAnswer(q) {
       (s && s.warmH > 0 ? `. ${label[0].toUpperCase() + label.slice(1)} it was too warm for ${f1(s.warmH)} h and the vents were open ${f1(s.ventH)} h.` : ".") + stale;
   }
   if (has("heat")) {
-    const why = L.temp_out_c < L.limit_temp_min ? ` because it is ${f1(L.temp_out_c)} °C outdoors and the greenhouse must stay above ${r0(L.limit_temp_min)} °C` : "";
+    const why = L.temp_out_c < L.limit_temp_min ? ` because it is ${f1(L.temp_out_c)} °C outdoors and the controlled environment must stay above ${r0(L.limit_temp_min)} °C` : "";
     return `Heating is ${r0(L.heating_w_m2)} W/m² now${why}.` + (s ? ` ${label[0].toUpperCase() + label.slice(1)} it used ${s.kwh.toFixed(2)} kWh/m² (about ${(s.kwh * PRICES.heat_cad_per_kwh).toFixed(2)} CAD/m²), averaging ${r0(s.heatAvg)} W/m² while it was ${span(...s.To)} °C outdoors.` : "") + stale;
   }
   if (has("humid", "moist", "wet")) {
@@ -792,7 +792,7 @@ function boot() {
   $("topic").addEventListener("change", renderFacts);
   if (window.GreenhouseAI) {
     S.ai = GreenhouseAI.setup({ answer: liveAnswer, context: liveContext,
-      dataNote: SIMULATION ? "The sensor readings come from the greenhouse digital twin, replayed in real time." : "The readings come from live greenhouse sensors." });
+      dataNote: SIMULATION ? "The sensor readings come from the CEA digital twin, replayed in real time." : "The readings come from live sensors." });
     renderExamples();
   }
   document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {

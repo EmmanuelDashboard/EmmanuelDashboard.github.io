@@ -179,7 +179,7 @@
         <h2>System architecture</h2>
         <p class="muted">An economic model predictive controller (MPC) makes every climate decision. A team of eleven
           AI agents reads the data, projects the coming months, gives guidance on controlled environment agriculture (CEA) in
-          general and explains; they never control the greenhouse. The
+          general and explains; they never control the facility. The
           <b>Emmanuel agent</b> leads: it picks the right specialists for each question and the <b>Major agent</b>
           reviews every answer before it is shown. The layers talk through open protocols (<b class="acc">blue</b>),
           so each part can be replaced or reused by other tools.</p>
@@ -188,8 +188,8 @@
           <desc id="arch-d">From top to bottom: the grower's browser; the dashboards; through AG-UI the Emmanuel agent
             (lead), which uses an LLM and is checked by the Major agent (reviewer); over A2A nine specialist agents
             (Climate Monitor, Controller Explainer, Crop and Yield, Energy and Cost, Outlook, Knowledge with RAG, CEA Expert,
-            Coach, Help); the greenhouse MCP server with eleven tools; RAG knowledge and the live database; the digital-twin season and
-            the sensor readings; the economic MPC and the RL policy; the lettuce greenhouse digital twin.</desc>
+            Coach, Help); the AI-CEA MCP server with eleven tools; RAG knowledge and the live database; the digital-twin season and
+            the sensor readings; the economic MPC and the RL policy; the lettuce CEA digital twin.</desc>
           <defs>
             <marker id="ah-m" class="mk-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
             <marker id="ah-a" class="mk-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
@@ -267,7 +267,7 @@
           <text class="p" x="218" y="437">MCP</text>
           <g transform="translate(0,70)">
           <rect class="box key" x="10" y="376" width="400" height="72" rx="8"/>
-          <text class="t" x="210" y="395" text-anchor="middle">Greenhouse MCP server · 11 tools</text>
+          <text class="t" x="210" y="395" text-anchor="middle">AI-CEA MCP server · 11 tools</text>
           <text class="s tools" x="210" y="411" text-anchor="middle">latest_reading · readings_summary · controller_plan · controller_reasons</text>
           <text class="s tools" x="210" y="425" text-anchor="middle">crop_status · energy_costs · season_outlook · season_summary</text>
           <text class="s tools" x="210" y="439" text-anchor="middle">search_knowledge (RAG) · cea_expertise (CEA handbook) · platform_help</text>
@@ -306,7 +306,7 @@
           <!-- digital twin -->
           <text class="tag" x="12" y="754">DIGITAL TWIN</text>
           <rect class="box" x="10" y="760" width="400" height="56" rx="8"/>
-          <text class="t" x="210" y="781" text-anchor="middle">Lettuce greenhouse digital twin</text>
+          <text class="t" x="210" y="781" text-anchor="middle">Lettuce CEA digital twin</text>
           <text class="s" x="210" y="799" text-anchor="middle">crop growth · indoor climate · equipment · outdoor weather · 15-min steps</text>
           </g>
           </g>
@@ -346,10 +346,10 @@
           <li><b>Reviewed answers.</b> The Major agent checks each draft before it is shown: every number must appear
             in the agents' data (allowing rounding) and nothing may suggest overriding the controller. A rejected AI
             wording is replaced by the agents' own answer.</li>
-          <li><b>Honest limits.</b> Questions the greenhouse data cannot answer go to the Help agent or get a
+          <li><b>Honest limits.</b> Questions the CEA data cannot answer go to the Help agent or get a
             general answer that is labelled as such, never numbers from unrelated data. Complex research questions
             are referred to Emmanuel.</li>
-          <li><b>Open protocols.</b> Any MCP client can use the greenhouse tools; any A2A agent can call any member of
+          <li><b>Open protocols.</b> Any MCP client can use the AI-CEA tools; any A2A agent can call any member of
             the team through its Agent Card; any AG-UI front end can show each step live.</li>
           <li><b>Fair RL comparison.</b> PPO is trained on February–May weather and tested on January (never seen in
             training), with the MPC's own model, prices and climate-limit penalties.</li>

@@ -121,16 +121,18 @@ function boot() {
 // ---------------- start (after the data is unlocked)
 function start({ series, facts, meta }) {
   S.d = series; S.n = series.n; S.t0ms = Date.parse(series.t0); S.meta = meta;
-  S.facts = facts.map((f) => ({ ...f, t0: factMs(f.s), t1: factMs(f.e) }));
+  // Older exports say "greenhouse temperature"; the platform says "indoor temperature" (CEA wording).
+  S.facts = facts.map((f) => ({ ...f, x: String(f.x || "").replace(/\bgreenhouse temperature\b/gi, "indoor temperature"),
+    t0: factMs(f.s), t1: factMs(f.e) }));
   S.first = ymd(tAt(0)); S.last = ymd(tAt(S.n - 1)); S.totalDays = Math.round(S.n / PER_DAY);
-  $("note").textContent = `Lettuce greenhouse digital twin · ${meta.weather_note} · the controller decides heating, vents and CO₂ every 15 minutes.`;
+  $("note").textContent = `Lettuce CEA digital twin · ${meta.weather_note} · the controller decides heating, vents and CO₂ every 15 minutes.`;
   const sd = $("start"); sd.min = S.first; sd.max = S.last; sd.value = S.first;
   const nd = $("ndays"); nd.max = S.totalDays;
   sd.addEventListener("change", update); nd.addEventListener("input", update);
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("topic").addEventListener("change", renderFacts);
   S.ai = GreenhouseAI.setup({ answer: quickAnswer, context: quickContext,
-    dataNote: "The data comes from the greenhouse digital twin." });
+    dataNote: "The data comes from the CEA digital twin." });
   update();
   if (location.hash === "#architecture") showTab("architecture");      // link from the live page
 }
@@ -308,8 +310,8 @@ function quickAnswer(q) {
   const has = (...w) => w.some((x) => ql.includes(x));
 
   if (has("vent", "window", "open", "cool")) {
-    if (above.length) return `Yes — on ${when} the greenhouse got too warm (up to ${f1(hi)} °C around ${tf(iHi)}), so the controller opened the vents for ${f1(ventH)} h to cool it.`;
-    return `No need — on ${when} the greenhouse never got too warm (indoor highest ${f1(hi)} °C while it was ${r0(oLo)} to ${r0(oHi)} °C outdoors); the vents opened only slightly, to keep humidity at the ${r0(L.rh_max)} % limit.`;
+    if (above.length) return `Yes — on ${when} the controlled environment got too warm (up to ${f1(hi)} °C around ${tf(iHi)}), so the controller opened the vents for ${f1(ventH)} h to cool it.`;
+    return `No need — on ${when} the controlled environment never got too warm (indoor highest ${f1(hi)} °C while it was ${r0(oLo)} to ${r0(oHi)} °C outdoors); the vents opened only slightly, to keep humidity at the ${r0(L.rh_max)} % limit.`;
   }
   if (has("heat")) {
     const a = tAt(idx[0]).getTime(), b = tAt(idx[idx.length - 1]).getTime();
@@ -317,7 +319,7 @@ function quickAnswer(q) {
     if (has("why", "up", "rise", "increase", "high") && ups.length) {
       const f = ups.reduce((x, y) => (y.ch > x.ch ? y : x));
       const tmin = Math.min(...idx.map((i) => d.Tmin[i]));
-      return `Heating rose from ${r0(f.a)} to ${r0(f.b)} W/m² between ${f.s.slice(11)} and ${f.e.slice(11)}${f.df < 0.5 ? " overnight" : ""} because it was ${r0(f.oe)} °C outdoors and the controller had to keep the greenhouse at its ${r0(tmin)} °C minimum.`;
+      return `Heating rose from ${r0(f.a)} to ${r0(f.b)} W/m² between ${f.s.slice(11)} and ${f.e.slice(11)}${f.df < 0.5 ? " overnight" : ""} because it was ${r0(f.oe)} °C outdoors and the controller had to keep the controlled environment at its ${r0(tmin)} °C minimum.`;
     }
     return `On ${when} heating used ${f2(kwh)} kWh/m² (${f2(cad)} CAD/m²), averaging ${r0(sum(idx.map((i) => d.H[i])) / idx.length)} W/m² while it was ${r0(oLo)} to ${r0(oHi)} °C outdoors.`;
   }
@@ -332,7 +334,7 @@ function quickAnswer(q) {
   }
   if (has("cost", "money", "price", "energy", "gas")) return `On ${when} heating cost ${f2(cad)} CAD/m² (${f2(kwh)} kWh/m²) and CO₂ ${(sum(idx.map((i) => d.C[i])) * DT * 1e-6 * S.meta.prices.co2_cad_per_kg).toFixed(3)} CAD/m².`;
   if (!above.length && !below.length)
-    return `Yes — on ${when} the greenhouse stayed within its limits at ${r0(lo)}–${r0(hi)} °C indoors (allowed ${L.t_night[0]}–${L.t_night[1]} °C at night, ${L.t_day[0]}–${L.t_day[1]} °C by day) while it was ${r0(oLo)} to ${r0(oHi)} °C outdoors.`;
+    return `Yes — on ${when} the controlled environment stayed within its limits at ${r0(lo)}–${r0(hi)} °C indoors (allowed ${L.t_night[0]}–${L.t_night[1]} °C at night, ${L.t_day[0]}–${L.t_day[1]} °C by day) while it was ${r0(oLo)} to ${r0(oHi)} °C outdoors.`;
   const parts = [];
   if (above.length) {
     const ex = above.map((i) => d.T[i] - d.Tmax[i]), w = above[ex.indexOf(Math.max(...ex))];
@@ -346,7 +348,7 @@ function quickAnswer(q) {
     parts.push(`too cool for ${f1(below.length * 0.25)} h (worst ${f1(Math.max(...de))} °C under the limit around ${tf(w)}` +
       (sunrise ? " at sunrise, when the higher daytime minimum starts and heating is still catching up" : "") + ")");
   }
-  return `Mostly — on ${when} the greenhouse was ${r0(lo)}–${r0(hi)} °C but ${parts.join(". It was also ")}.`;
+  return `Mostly — on ${when} the controlled environment was ${r0(lo)}–${r0(hi)} °C but ${parts.join(". It was also ")}.`;
 }
 
 function quickContext(q) {

@@ -16,12 +16,12 @@ window.GreenhouseAI = (() => {
 
   const system = (dataNote) => "You are the AI-CEA assistant for controlled environment agriculture (greenhouses, " +
     "vertical farms, plant factories). Answer in one to three short sentences (at most 60 words), confident, friendly " +
-    "and clear. For questions about this greenhouse, use only the numbers in the message and keep every number and " +
-    "unit exactly as given; never invent greenhouse data. For general CEA questions the message does not cover, answer " +
+    "and clear. For questions about this CEA facility, use only the numbers in the message and keep every number and " +
+    "unit exactly as given; never invent facility data. For general CEA questions the message does not cover, answer " +
     "briefly from expert knowledge and begin with 'In general,'; for predictions months or years ahead give ranges or " +
     "scenarios, never certainties. Never mention 'facts', 'context' or 'the information provided'. For complex research " +
     "questions, suggest consulting Emmanuel, the researcher who developed AI-CEA. Questions may come from speech " +
-    "recognition: read a misheard word in the greenhouse context (for example 'performers' is probably 'farmers'). " +
+    "recognition: read a misheard word in the CEA context (for example 'performers' is probably 'farmers'). " +
     "Say 'indoor' and 'outdoor' (not inside/outside). Answer in the language of the question. " + dataNote;
 
   function rankModels(names) {
@@ -89,7 +89,7 @@ window.GreenhouseAI = (() => {
   const ABOUT = [
     [/\b(who|whom)\b.*\b(develop|made|make|built|build|creat|design)|\bdeveloper\b|\bauthor\b/i,
       "AI-CEA was developed by Emmanuel, a researcher working on artificial intelligence for controlled environment " +
-      "agriculture (greenhouses and vertical farms) in Canada. For detailed or research questions, please consult Emmanuel."],
+      "agriculture in Canada. For detailed or research questions, please consult Emmanuel."],
     [/\b(cell ?phone|phone|mobile|smartphone|tablet|android|iphone)\b/i,
       "Yes. The Season dashboard and the Live page work in any phone or tablet browser, with no app to install. Voice " +
       "works in Chrome (Android) and Safari (iPhone). The full AI agent team runs on the research laptop, so on a phone " +
@@ -97,13 +97,13 @@ window.GreenhouseAI = (() => {
     [/\b(demo|demonstration|presentation|professional researchers?)\b/i,
       "Yes, as a research prototype and demonstrator: economic MPC climate control, explainable AI answers, a " +
       "multi-agent system (A2A, MCP, AG-UI), RAG, voice and a reinforcement-learning baseline. Its limits should be " +
-      "stated: readings from a digital twin, placeholder prices, early-stage RL, not yet validated in a commercial greenhouse. For " +
+      "stated: readings from a digital twin, placeholder prices, early-stage RL, not yet validated in a commercial CEA facility. For " +
       "collaborations, please consult Emmanuel."],
     [/\bpassword\b/i, "Season dashboard: use \"Change password\" (on the research laptop). Live page: sign in and use " +
       "\"Change password\" next to \"Sign out\"."],
     [/\b(voice|microphone)\b/i, "Tap the microphone in the Ask tab and speak; the answer is read aloud. Tick \"Read " +
       "answers aloud\" to hear answers to typed questions too."],
-    [/\b(real data|data real|real sensors?)\b/i, "For now the readings come from a digital twin of a lettuce greenhouse (a crop and climate model with real " +
+    [/\b(real data|data real|real sensors?)\b/i, "For now the readings come from a digital twin of a lettuce growing facility (a crop and climate model with real " +
       "Ontario weather), replayed in real time; a sensor box is planned."],
   ];
   const aboutAnswer = (q) => { const m = ABOUT.find(([re]) => re.test(q)); return m ? m[1] : null; };
@@ -250,7 +250,7 @@ window.GreenhouseAI = (() => {
         div.appendChild(each);
       } else {
         parts.forEach((p) => {
-          const label = `${AGENT_ICON[p.key] || "•"} ${p.agent}` + (p.general ? " · general answer (not from your greenhouse data)" : "");
+          const label = `${AGENT_ICON[p.key] || "•"} ${p.agent}` + (p.general ? " · general answer (not from your CEA data)" : "");
           const b = el("div", "part"); b.append(el("div", `agent-name a-${p.key}`, label), el("div", "", p.brief));
           div.appendChild(b);
         });
@@ -334,7 +334,7 @@ window.GreenhouseAI = (() => {
       const parts = st.contributions || [], rv = st.review || {};
       const body = st.combined_by_ai ? `Emmanuel agent says: ${text}`
         : parts.map((p) => `${p.agent} says: ${p.brief}`).join(" ");
-      const check = rv.numbers_total === undefined ? "" : rv.general ? " This is a general answer, not from your greenhouse data."
+      const check = rv.numbers_total === undefined ? "" : rv.general ? " This is a general answer, not from your CEA data."
         : ` Major agent: ${rv.approved ? "checked" : "not approved"}, ${rv.numbers_checked} of ${rv.numbers_total} numbers match the data.`;
       return `Emmanuel agent asked ${parts.map((p) => p.agent).join(" and ") || "the agents"}. ${body}${check}`;
     }
