@@ -60,12 +60,73 @@ async function tryUnlock(pw, keep) {
   try {
     const data = await decryptData(pw);
     saved.set(pw, keep);
+    const shared = applySharedKey(data.ai, keep);
     $("lock").hidden = true; $("app").hidden = false; $("lock-btn").hidden = false; $("pwc-open2").hidden = false;
     start(data);
+    if (shared && !$("key").value) $("key").value = shared;         // storage blocked (private tab): keep it in the box
+    if (shared && $("key").value === shared) {
+      $("ai-status").textContent = "· AI on (shared key)";
+      $("check-msg").textContent = "AI is on: the research laptop shared a Gemini key with this dashboard, so there is nothing to paste.";
+    }
   } catch (e) {
     if (e.wrong) { saved.clear(); msg.textContent = "Wrong password. Please try again."; $("pw").select(); }
     else msg.textContent = `Could not open the data (${e.message}). Check the internet connection and try again.`;
   } finally { btn.disabled = false; }
+}
+
+const isMobile = () => (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+function laptopUrl() {
+  let url = "http://127.0.0.1:8765";
+  try { const s = JSON.parse(localStorage.getItem("ghAgents") || "null"); if (s && s.url) url = s.url.replace(/\/+$/, ""); } catch { /* blocked */ }
+  return url;
+}
+
+// ---------------- AI key shared by the research laptop (it travels inside the password-protected data)
+/* Uses the shared key unless this device has its own key; removes it again when the laptop stops sharing.
+   Returns the shared key ("" when none). */
+function applySharedKey(ai, keep) {
+  const k = (ai && ai.gemini_key) || "";
+  try {
+    const own = localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || "";
+    const prev = localStorage.getItem("ghKeyShared") || sessionStorage.getItem("ghKeyShared") || "";
+    if (own && own !== prev) return "";                         // this device uses its own key: leave it alone
+    for (const s of [localStorage, sessionStorage]) { s.removeItem("ghKey"); s.removeItem("ghKeyShared"); }
+    if (k) { const s = keep ? localStorage : sessionStorage; s.setItem("ghKey", k); s.setItem("ghKeyShared", k); }
+  } catch { /* storage blocked: the key is put in the box after start() */ }
+  return k;
+}
+
+function setupShareAI() {
+  const box = $("share-box"), msg = $("share-msg");
+  if (!box || isMobile()) return;                               // sharing is done on the research laptop
+  box.hidden = false;
+  const status = async () => {
+    try {
+      const h = await (await fetch(`${laptopUrl()}/health`)).json();
+      msg.textContent = h.ai_shared ? "✓ A key is shared: phones that open the dashboard with the password get AI answers."
+        : "No key is shared yet.";
+    } catch { msg.textContent = "To share, start \"Start AI agents\" (Engine folder) on this laptop."; }
+  };
+  $("ai-box").addEventListener("toggle", () => { if ($("ai-box").open) status(); });
+  const send = async (stop) => {
+    const pw = saved.get(), key = $("key").value.trim();
+    if (!stop && !key) { msg.textContent = "Paste your Gemini key in the box above first."; return; }
+    if (!pw) { msg.textContent = "Lock and unlock the dashboard once, then try again."; return; }
+    $("share-ai").disabled = $("share-stop").disabled = true;
+    msg.textContent = stop ? "Stopping: encrypting and publishing the data (about one minute)…"
+      : "Checking the key with Google, then encrypting and publishing the data (about one minute)…";
+    try {
+      const r = await fetch(`${laptopUrl()}/admin/share-ai`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(stop ? { password: pw, stop: true } : { password: pw, gemini_key: key }) });
+      const d = await r.json().catch(() => ({}));
+      msg.textContent = d.ok ? `✓ ${d.message}` : (d.error || `The laptop could not do it (${r.status}).`);
+    } catch {
+      msg.textContent = "Could not reach the AI agents on this laptop. Open the Engine folder, double-click \"Start AI agents\", " +
+        "wait half a minute and try again.";
+    } finally { $("share-ai").disabled = $("share-stop").disabled = false; }
+  };
+  $("share-ai").addEventListener("click", () => send(false));
+  $("share-stop").addEventListener("click", () => send(true));
 }
 
 // ---------------- change the dashboard password (re-encrypted and published by the research laptop)
@@ -85,10 +146,8 @@ function setupPasswordChange() {
     msg.textContent = "Checking the current password…";
     try { await decryptData(cur); }
     catch (e) { msg.textContent = e.wrong ? "The current password is not correct." : `Could not check the password (${e.message}).`; return; }
-    const mobile = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-    if (mobile) { msg.textContent = "Password changes are made on the research laptop, because it encrypts and publishes the data. Open this page there."; return; }
-    let url = "http://127.0.0.1:8765";
-    try { const s = JSON.parse(localStorage.getItem("ghAgents") || "null"); if (s && s.url) url = s.url.replace(/\/+$/, ""); } catch { /* blocked */ }
+    if (isMobile()) { msg.textContent = "Password changes are made on the research laptop, because it encrypts and publishes the data. Open this page there."; return; }
+    const url = laptopUrl();
     $("pwc-save").disabled = true;
     msg.textContent = "Changing the password: encrypting and publishing the data (about one minute)…";
     try {
@@ -108,6 +167,7 @@ function setupPasswordChange() {
 
 function boot() {
   setupPasswordChange();
+  setupShareAI();
   $("lock-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const pw = $("pw").value.trim();

@@ -92,8 +92,8 @@ window.GreenhouseAI = (() => {
       "agriculture in Canada. For detailed or research questions, please consult Emmanuel."],
     [/\b(cell ?phone|phone|mobile|smartphone|tablet|android|iphone)\b/i,
       "Yes. The Season dashboard and the Live page work in any phone or tablet browser, with no app to install. Voice " +
-      "works in Chrome (Android) and Safari (iPhone). The full AI agent team runs on the research laptop, so on a phone " +
-      "you get the quick answers from the data."],
+      "works in Chrome (Android) and Safari (iPhone). When the research laptop shares its AI key, a phone gets AI answers " +
+      "as soon as the password is entered, with nothing to paste. The full AI agent team runs on the research laptop."],
     [/\b(demo|demonstration|presentation|professional researchers?)\b/i,
       "Yes, as a research prototype and demonstrator: economic MPC climate control, explainable AI answers, a " +
       "multi-agent system (A2A, MCP, AG-UI), RAG, voice and a reinforcement-learning baseline. Its limits should be " +

@@ -133,6 +133,17 @@
             <button class="btn ghost" id="forget" type="button">Forget key</button>
           </div>
           <p class="muted" id="check-msg"></p>
+          <div id="share-box" hidden>
+            <hr class="sep">
+            <p class="muted"><b>Share AI with your phone.</b> Puts this key inside the password-protected data, so any
+              phone or computer that opens the dashboard with the password gets AI answers without pasting a key.
+              Anyone who knows the password can use the key; you can stop sharing at any time.</p>
+            <div class="row">
+              <button class="btn" id="share-ai" type="button">Share this key with my phone</button>
+              <button class="btn ghost" id="share-stop" type="button">Stop sharing</button>
+            </div>
+            <p class="muted" id="share-msg"></p>
+          </div>
           <hr class="sep">
           <label class="check"><input type="checkbox" id="use-agents"> Use the AI agents on the research laptop
             (AG-UI · A2A · MCP · RAG)</label>
