@@ -180,7 +180,7 @@ function start({ series, facts, meta }) {
   sd.addEventListener("change", update); nd.addEventListener("input", update);
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("topic").addEventListener("change", renderFacts);
-  S.ai = GreenhouseAI.setup({ answer: quickAnswer, context: quickContext,
+  S.ai = GreenhouseAI.setup({ answer: quickAnswer, context: quickContext, linkFile: "agents.json",
     dataNote: "The data comes from the CEA digital twin." });
   update();
   if (location.hash === "#architecture") showTab("architecture");      // link from the live page

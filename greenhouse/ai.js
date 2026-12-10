@@ -92,8 +92,8 @@ window.GreenhouseAI = (() => {
       "agriculture in Canada. For detailed or research questions, please consult Emmanuel."],
     [/\b(cell ?phone|phone|mobile|smartphone|tablet|android|iphone)\b/i,
       "Yes. The Season dashboard and the Live page work in any phone or tablet browser, with no app to install. Voice " +
-      "works in Chrome (Android) and Safari (iPhone). When the research laptop shares its AI key, a phone gets AI answers " +
-      "as soon as the password is entered, with nothing to paste. The full AI agent team runs on the research laptop."],
+      "works in Chrome (Android) and Safari (iPhone). After the password is entered, the AI agent team answers on phones, " +
+      "tablets and computers through a secure link while the research laptop is on; otherwise AI-worded answers from the data."],
     [/\b(demo|demonstration|presentation|professional researchers?)\b/i,
       "Yes, as a research prototype and demonstrator: economic MPC climate control, explainable AI answers, a " +
       "multi-agent system (A2A, MCP, AG-UI), RAG, voice and a reinforcement-learning baseline. Its limits should be " +
@@ -195,7 +195,7 @@ window.GreenhouseAI = (() => {
   }
 
   /* answer(q) -> instant answer text; context(q) -> facts for the AI; dataNote -> one sentence about the data */
-  function setup({ answer, context, dataNote, sharedFrom }) {
+  function setup({ answer, context, dataNote, sharedFrom, linkFile }) {
     const chat = [];
     const key = storedKey();
     if (key) { $("key").value = key; try { $("remember").checked = !!localStorage.getItem("ghKey"); } catch { /* blocked */ } }
@@ -233,7 +233,7 @@ window.GreenhouseAI = (() => {
       const banner = $("agents-banner");
       if (banner) banner.hidden = !agentsOn;
     };
-    if (sharedFrom) {                                   // Live page: pick up the key the research laptop shared
+    const keyReady = !sharedFrom ? Promise.resolve() :    // Live page: pick up the key the research laptop shared
       sharedFromSeason(sharedFrom).then((k) => {
         if (k === null) {
           if (!$("key").value.trim()) $("check-msg").textContent = "To turn AI on here with nothing to paste: open the Season " +
@@ -245,7 +245,6 @@ window.GreenhouseAI = (() => {
           $("ai-status").textContent = "· AI on (shared key)"; $("check-msg").textContent = SHARED_MSG;
         } else showStatus();
       });
-    }
     if (hasAgentsUi) {
       let saved = null;
       try {
@@ -258,14 +257,30 @@ window.GreenhouseAI = (() => {
         try { localStorage.setItem(AGENTS, JSON.stringify({ on: agentsOn, url: agentsUrl(), manual: true })); } catch { /* blocked */ }
         showStatus();
       };
-      // Phones and tablets cannot reach the laptop's agents: never trigger the browser's local-network pop-up there.
+      // Phones and tablets go straight to the secure link (no local-network pop-up there).
       const mobile = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-      if (!mobile && !(saved && saved.manual && !saved.on)) {        // auto: use the team whenever it is reachable
-        agentsHealth(2500).then((h) => {
+      /* Phones, tablets and other computers: the research laptop publishes a secure link (agents.json). The team
+         answers only devices that unlocked the dashboard (they forward the shared AI key). */
+      const viaLink = async () => {
+        await keyReady;
+        if (!linkFile || !($("key").value.trim() || storedKey())) return;
+        try {
+          const d = await (await fetch(linkFile, { cache: "no-cache" })).json();
+          if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test((d && d.url) || "")) return;
+          $("agents-url").value = d.url;
+          const h = await agentsHealth(8000);
+          agentsOn = true; agentCount = (h.agents || []).length; $("use-agents").checked = true;
+          $("agents-msg").textContent = `Connected through the secure link: ${agentCount} agents on the research laptop.`;
+          showStatus();
+        } catch { if (!agentsOn) $("agents-url").value = (saved && saved.url) || "http://127.0.0.1:8765"; }
+      };
+      if (!(saved && saved.manual && !saved.on)) {                  // auto: use the team whenever it is reachable
+        if (mobile) viaLink();
+        else agentsHealth(2500).then((h) => {
           agentsOn = true; agentCount = (h.agents || []).length; $("use-agents").checked = true;
           $("agents-msg").textContent = `Connected automatically: ${agentCount} agents on this laptop. Untick to use the quick answers instead.`;
           showStatus();
-        }).catch(() => { /* agents not running or not reachable (e.g. on a phone): keep the quick answers */ });
+        }).catch(viaLink);                                           // not this laptop: try the secure link
       }
       $("use-agents").addEventListener("change", saveAgents);
       $("agents-url").addEventListener("change", saveAgents);

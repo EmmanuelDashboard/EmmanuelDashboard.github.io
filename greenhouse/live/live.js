@@ -791,7 +791,7 @@ function boot() {
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("topic").addEventListener("change", renderFacts);
   if (window.GreenhouseAI) {
-    S.ai = GreenhouseAI.setup({ answer: liveAnswer, context: liveContext, sharedFrom: "../data/bundle.bin",
+    S.ai = GreenhouseAI.setup({ answer: liveAnswer, context: liveContext, sharedFrom: "../data/bundle.bin", linkFile: "../agents.json",
       dataNote: SIMULATION ? "The sensor readings come from the CEA digital twin, replayed in real time." : "The readings come from live sensors." });
     renderExamples();
   }
