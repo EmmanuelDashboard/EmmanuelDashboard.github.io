@@ -66,7 +66,7 @@ async function tryUnlock(pw, keep) {
     if (shared && !$("key").value) $("key").value = shared;         // storage blocked (private tab): keep it in the box
     if (shared && $("key").value === shared) {
       $("ai-status").textContent = "· AI on (shared key)";
-      $("check-msg").textContent = "AI is on: the research laptop shared a Gemini key with this dashboard, so there is nothing to paste.";
+      $("check-msg").textContent = GreenhouseAI.SHARED_MSG;
     }
   } catch (e) {
     if (e.wrong) { saved.clear(); msg.textContent = "Wrong password. Please try again."; $("pw").select(); }
@@ -82,19 +82,8 @@ function laptopUrl() {
 }
 
 // ---------------- AI key shared by the research laptop (it travels inside the password-protected data)
-/* Uses the shared key unless this device has its own key; removes it again when the laptop stops sharing.
-   Returns the shared key ("" when none). */
-function applySharedKey(ai, keep) {
-  const k = (ai && ai.gemini_key) || "";
-  try {
-    const own = localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || "";
-    const prev = localStorage.getItem("ghKeyShared") || sessionStorage.getItem("ghKeyShared") || "";
-    if (own && own !== prev) return "";                         // this device uses its own key: leave it alone
-    for (const s of [localStorage, sessionStorage]) { s.removeItem("ghKey"); s.removeItem("ghKeyShared"); }
-    if (k) { const s = keep ? localStorage : sessionStorage; s.setItem("ghKey", k); s.setItem("ghKeyShared", k); }
-  } catch { /* storage blocked: the key is put in the box after start() */ }
-  return k;
-}
+/* Uses the shared key unless this device has its own key (logic in ai.js, shared with the Live page). */
+const applySharedKey = (ai, keep) => GreenhouseAI.applyShared(ai, keep);
 
 function setupShareAI() {
   const box = $("share-box"), msg = $("share-msg");

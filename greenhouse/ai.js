@@ -112,6 +112,46 @@ window.GreenhouseAI = (() => {
     try { return localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || ""; } catch { return ""; }
   }
 
+  /* ---------- AI key shared by the research laptop (it travels inside the password-protected season data) ---------- */
+  async function openBundle(bytes, pw) {
+    if (String.fromCharCode(...bytes.subarray(0, 4)) !== "GHE1") throw new Error("unknown data file");
+    const rounds = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4);
+    const salt = bytes.slice(8, 24), iv = bytes.slice(24, 36), ct = bytes.slice(36);
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: rounds },
+      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+    return JSON.parse(await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream("gzip"))).text());
+  }
+
+  /* Uses the shared key unless this device has its own key; removes it again when the laptop stops sharing.
+     Returns the shared key ("" when none is shared or this device uses its own key). */
+  function applyShared(ai, keep) {
+    const k = (ai && ai.gemini_key) || "";
+    try {
+      const own = localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || "";
+      const prev = localStorage.getItem("ghKeyShared") || sessionStorage.getItem("ghKeyShared") || "";
+      if (own && own !== prev) return "";
+      for (const s of [localStorage, sessionStorage]) { s.removeItem("ghKey"); s.removeItem("ghKeyShared"); }
+      if (k) { const s = keep ? localStorage : sessionStorage; s.setItem("ghKey", k); s.setItem("ghKeyShared", k); }
+    } catch { /* storage blocked: the caller puts the key in the box */ }
+    return k;
+  }
+
+  /* Live page: the season password is not typed there, so use the one this browser kept when the Season dashboard
+     was opened. Resolves to the shared key, "" (none), or null (no saved password / could not read the data). */
+  async function sharedFromSeason(url) {
+    let pw = "", keep = false;
+    try { keep = !!localStorage.getItem("ghPw"); pw = sessionStorage.getItem("ghPw") || localStorage.getItem("ghPw") || ""; } catch { /* blocked */ }
+    if (!pw || !(window.crypto && crypto.subtle && window.DecompressionStream)) return null;
+    try {
+      const r = await fetch(url, { cache: "no-cache" });
+      if (!r.ok) return null;
+      return applyShared((await openBundle(new Uint8Array(await r.arrayBuffer()), pw)).ai, keep);
+    } catch { return null; }
+  }
+  const SHARED_MSG = "AI is on: the research laptop shared a Gemini key with this dashboard, so there is nothing to paste.";
+
   /* ---------- AI agents on the research laptop (AG-UI event stream) ---------- */
   const AGENTS = "ghAgents";
   const agentsUrl = () => (($("agents-url") && $("agents-url").value.trim()) || "http://127.0.0.1:8765").replace(/\/+$/, "");
@@ -155,7 +195,7 @@ window.GreenhouseAI = (() => {
   }
 
   /* answer(q) -> instant answer text; context(q) -> facts for the AI; dataNote -> one sentence about the data */
-  function setup({ answer, context, dataNote }) {
+  function setup({ answer, context, dataNote, sharedFrom }) {
     const chat = [];
     const key = storedKey();
     if (key) { $("key").value = key; try { $("remember").checked = !!localStorage.getItem("ghKey"); } catch { /* blocked */ } }
@@ -193,6 +233,19 @@ window.GreenhouseAI = (() => {
       const banner = $("agents-banner");
       if (banner) banner.hidden = !agentsOn;
     };
+    if (sharedFrom) {                                   // Live page: pick up the key the research laptop shared
+      sharedFromSeason(sharedFrom).then((k) => {
+        if (k === null) {
+          if (!$("key").value.trim()) $("check-msg").textContent = "To turn AI on here with nothing to paste: open the Season " +
+            "dashboard once on this device, enter its password and tick \"Keep me signed in on this device\".";
+          return;
+        }
+        $("key").value = storedKey() || k; models = null;
+        if (k && $("key").value === k && !agentsOn) {
+          $("ai-status").textContent = "· AI on (shared key)"; $("check-msg").textContent = SHARED_MSG;
+        } else showStatus();
+      });
+    }
     if (hasAgentsUi) {
       let saved = null;
       try {
@@ -420,5 +473,5 @@ window.GreenhouseAI = (() => {
     return { ask, setExamples };
   }
 
-  return { setup };
+  return { setup, applyShared, SHARED_MSG };
 })();
