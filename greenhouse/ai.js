@@ -249,12 +249,14 @@ window.GreenhouseAI = (() => {
       let saved = null;
       try {
         saved = JSON.parse(localStorage.getItem(AGENTS) || "null");
+        // Choices saved before the cloud team existed (v < 2, e.g. "untick on the phone") no longer apply.
+        if (saved && saved.v !== 2) { saved = null; localStorage.removeItem(AGENTS); }
         if (saved && saved.url) $("agents-url").value = saved.url;
         if (saved && saved.manual) { agentsOn = !!saved.on; $("use-agents").checked = agentsOn; }
       } catch { /* storage blocked */ }
       const saveAgents = () => {
         agentsOn = $("use-agents").checked;
-        try { localStorage.setItem(AGENTS, JSON.stringify({ on: agentsOn, url: agentsUrl(), manual: true })); } catch { /* blocked */ }
+        try { localStorage.setItem(AGENTS, JSON.stringify({ on: agentsOn, url: agentsUrl(), manual: true, v: 2 })); } catch { /* blocked */ }
         showStatus();
       };
       // Phones and tablets go straight to the secure link (no local-network pop-up there).
