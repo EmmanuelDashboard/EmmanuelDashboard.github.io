@@ -1,5 +1,5 @@
 "use strict";
-/* Shared "Ask" tab for both dashboards (season simulation and live monitor).
+/* Shared "Ask" tab for both dashboards (digital-twin season and live monitor).
    1) An instant answer is computed from the data by the page (no AI, under a second).
    2) If a free Google Gemini key is saved on this device, Gemini rewords that answer in natural
       language, using only the facts the page gives it (2-second limit; otherwise the instant answer
@@ -14,10 +14,14 @@ window.GreenhouseAI = (() => {
   const $ = (id) => document.getElementById(id);
   let models = null;
 
-  const system = (dataNote) => "You answer greenhouse growers in one or two short sentences (at most 40 words). " +
-    "Use only the facts given in the message; keep every number and unit exactly as given; never add numbers. " +
-    "Use plain words, no jargon. If the facts do not answer the question, say so briefly without listing unrelated " +
-    "numbers, and suggest consulting Emmanuel, the researcher who developed the platform. " +
+  const system = (dataNote) => "You are the AI-CEA assistant for controlled environment agriculture (greenhouses, " +
+    "vertical farms, plant factories). Answer in one to three short sentences (at most 60 words), confident, friendly " +
+    "and clear. For questions about this greenhouse, use only the numbers in the message and keep every number and " +
+    "unit exactly as given; never invent greenhouse data. For general CEA questions the message does not cover, answer " +
+    "briefly from expert knowledge and begin with 'In general,'; for predictions months or years ahead give ranges or " +
+    "scenarios, never certainties. Never mention 'facts', 'context' or 'the information provided'. For complex research " +
+    "questions, suggest consulting Emmanuel, the researcher who developed AI-CEA. Questions may come from speech " +
+    "recognition: read a misheard word in the greenhouse context (for example 'performers' is probably 'farmers'). " +
     "Say 'indoor' and 'outdoor' (not inside/outside). Answer in the language of the question. " + dataNote;
 
   function rankModels(names) {
@@ -93,14 +97,14 @@ window.GreenhouseAI = (() => {
     [/\b(demo|demonstration|presentation|professional researchers?)\b/i,
       "Yes, as a research prototype and demonstrator: economic MPC climate control, explainable AI answers, a " +
       "multi-agent system (A2A, MCP, AG-UI), RAG, voice and a reinforcement-learning baseline. Its limits should be " +
-      "stated: simulated data, placeholder prices, early-stage RL, not yet validated in a commercial greenhouse. For " +
+      "stated: readings from a digital twin, placeholder prices, early-stage RL, not yet validated in a commercial greenhouse. For " +
       "collaborations, please consult Emmanuel."],
     [/\bpassword\b/i, "Season dashboard: use \"Change password\" (on the research laptop). Live page: sign in and use " +
       "\"Change password\" next to \"Sign out\"."],
     [/\b(voice|microphone)\b/i, "Tap the microphone in the Ask tab and speak; the answer is read aloud. Tick \"Read " +
       "answers aloud\" to hear answers to typed questions too."],
-    [/\b(real data|data real|real sensors?)\b/i, "For now the readings come from a greenhouse simulation replayed in " +
-      "real time as sensor readings; a real sensor box is planned."],
+    [/\b(real data|data real|real sensors?)\b/i, "For now the readings come from a digital twin of a lettuce greenhouse (a crop and climate model with real " +
+      "Ontario weather), replayed in real time; a sensor box is planned."],
   ];
   const aboutAnswer = (q) => { const m = ABOUT.find(([re]) => re.test(q)); return m ? m[1] : null; };
 
@@ -230,7 +234,8 @@ window.GreenhouseAI = (() => {
 
     // Every part of an agent answer is labelled with the agent that wrote it.
     const shortName = (n) => String(n || "").replace(/ agent\b/i, "").replace(/\s*\(RAG\)/, " (RAG)");
-    const AGENT_ICON = { climate: "🌡", controller: "⚙", crop: "🌱", energy: "⚡", knowledge: "📚", coach: "🧭", help: "❓" };
+    const AGENT_ICON = { climate: "🌡", controller: "⚙", crop: "🌱", energy: "⚡", outlook: "📈", knowledge: "📚",
+      cea: "🎓", coach: "🧭", help: "❓" };
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
     function renderTeamAnswer(div, text, st, steps) {

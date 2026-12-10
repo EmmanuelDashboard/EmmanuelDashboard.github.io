@@ -205,7 +205,7 @@ function alertBox(kind, text) { return `<div class="alert ${kind}">${esc(text)}<
 
 function sensorChecks() {
   const out = [], L = S.latest, rows = S.cache.raw.rows, sums = S.cache.sum.rows;
-  if (!L) return [["bad", "No sensor readings yet. Start the sensor readings (simulation) on the laptop, or the sensor box."]];
+  if (!L) return [["bad", "No sensor readings yet. Start the sensor readings on the laptop, or the sensor box."]];
   const age = Date.now() - L.t;
   if (age > 15 * 60e3) out.push(["bad", `No readings for ${ago(age).replace(" ago", "")}. Check that the sensor box has power and internet.`]);
   else if (age > 2 * 60e3) out.push(["warn", `No new reading for ${ago(age).replace(" ago", "")} (expected every ${EVERY_S} seconds).`]);
@@ -397,7 +397,7 @@ function renderForecast() {
   $("fc-events").innerHTML = forecastEvents().map((e) => `<li>${esc(e.x)}</li>`).join("");
   $("fc-note").textContent = `Plan made at ${fTime.format(fcMade())} by the controller (MPC). It is a plan, not a certainty: ` +
     "it depends on the weather forecast and on how well the model fits the greenhouse." +
-    (SIMULATION ? " In this simulation the controller knew the weather exactly, so real plans will be less sure." : "") +
+    (SIMULATION ? " In the digital twin the controller knew the weather exactly, so real plans will be less sure." : "") +
     (fcOld() ? " This plan is old: the sensor may have stopped." : "");
 }
 
@@ -694,7 +694,7 @@ function futureAnswer(ql) {
 
 function liveAnswer(q) {
   const ql = q.toLowerCase() + " ", L = S.latest;
-  if (!L) return "There are no sensor readings yet. Start the sensor readings (simulation) on the laptop, or the sensor box, then ask again.";
+  if (!L) return "There are no sensor readings yet. Start the sensor readings on the laptop, or the sensor box, then ask again.";
   if (isFuture(ql)) return futureAnswer(ql);
   const has = (...w) => w.some((x) => ql.includes(x));
   const nowAsked = has(" now", "right now", "current", "at the moment", "is it ");
@@ -792,7 +792,7 @@ function boot() {
   $("topic").addEventListener("change", renderFacts);
   if (window.GreenhouseAI) {
     S.ai = GreenhouseAI.setup({ answer: liveAnswer, context: liveContext,
-      dataNote: SIMULATION ? "The sensor readings come from a greenhouse simulation replayed in real time." : "The readings come from live greenhouse sensors." });
+      dataNote: SIMULATION ? "The sensor readings come from the greenhouse digital twin, replayed in real time." : "The readings come from live greenhouse sensors." });
     renderExamples();
   }
   document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {

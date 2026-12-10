@@ -123,14 +123,14 @@ function start({ series, facts, meta }) {
   S.d = series; S.n = series.n; S.t0ms = Date.parse(series.t0); S.meta = meta;
   S.facts = facts.map((f) => ({ ...f, t0: factMs(f.s), t1: factMs(f.e) }));
   S.first = ymd(tAt(0)); S.last = ymd(tAt(S.n - 1)); S.totalDays = Math.round(S.n / PER_DAY);
-  $("note").textContent = `Lettuce greenhouse simulation · ${meta.weather_note} · the controller decides heating, vents and CO₂ every 15 minutes.`;
+  $("note").textContent = `Lettuce greenhouse digital twin · ${meta.weather_note} · the controller decides heating, vents and CO₂ every 15 minutes.`;
   const sd = $("start"); sd.min = S.first; sd.max = S.last; sd.value = S.first;
   const nd = $("ndays"); nd.max = S.totalDays;
   sd.addEventListener("change", update); nd.addEventListener("input", update);
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("topic").addEventListener("change", renderFacts);
   S.ai = GreenhouseAI.setup({ answer: quickAnswer, context: quickContext,
-    dataNote: "The data comes from a greenhouse simulation." });
+    dataNote: "The data comes from the greenhouse digital twin." });
   update();
   if (location.hash === "#architecture") showTab("architecture");      // link from the live page
 }
@@ -295,7 +295,7 @@ function windowFor(q) {
 function quickAnswer(q) {
   const d = S.d, L = S.meta.limits, ql = q.toLowerCase() + " ";
   const { idx, label: when } = windowFor(q);
-  if (!idx.length) return `There is no simulated data for that date; pick a date between ${S.first} and ${S.last}.`;
+  if (!idx.length) return `There is no data for that date; pick a date between ${S.first} and ${S.last}.`;
   const T = idx.map((i) => d.T[i]), lo = Math.min(...T), hi = Math.max(...T);
   const oLo = Math.min(...idx.map((i) => d.To[i])), oHi = Math.max(...idx.map((i) => d.To[i]));
   const above = idx.filter((i) => d.T[i] > d.Tmax[i] + 0.3), below = idx.filter((i) => d.T[i] < d.Tmin[i] - 0.3);

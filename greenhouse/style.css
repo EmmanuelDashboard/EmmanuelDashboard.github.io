@@ -157,6 +157,8 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .msg.team .part:has(.a-knowledge) { border-left-color: #CC79A7; }
 .msg.team .part:has(.a-coach) { border-left-color: #56B4E9; }
 .msg.team .part:has(.a-help) { border-left-color: #999999; }
+.msg.team .part:has(.a-outlook) { border-left-color: #B8860B; }
+.msg.team .part:has(.a-cea) { border-left-color: #332288; }
 .msg.team details summary { cursor: pointer; font-size: .8rem; color: var(--muted); }
 .msg.team details .steps { margin-top: 6px; }
 .step.done::before { content: "✓ "; }
@@ -173,6 +175,7 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .arch .tag { fill: var(--muted); font: 700 8.5px system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .08em; }
 .arch .t2 { fill: var(--ink); font: 600 10px system-ui, -apple-system, "Segoe UI", sans-serif; }
 .arch .s2 { fill: var(--muted); font: 8.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.arch .box.group { fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-dasharray: 5 4; }
 .arch .t2.sm { font-size: 9.2px; }
 .arch .s2.sm { font-size: 7.8px; }
 .arch .s.tools { font-size: 9.6px; }
