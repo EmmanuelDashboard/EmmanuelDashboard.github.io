@@ -3718,6 +3718,127 @@
         if (youngTiny) for (let i = 0; i < n; i++) { const l = labels[i]; if (l > count && extra[l - count - 1] && extra[l - count - 1].drop) { labels[i] = 0; mask[i] = 0; } }
       }
     }
+
+    // Hidden pecans (the grower: "a pecan overlaps and hides another pecan:
+    // cut the overlap and estimate the canopy of the hidden pecan, by the
+    // spacing - one pecan goes from here to here"). A crown that reaches over
+    // the EMPTY planting place next to it in its row, where its outline
+    // narrows (a neck) and widens again around that place, holds a second
+    // tree there (a young tree grown into the big crown). That part is cut
+    // off straight across the row at the neck and becomes the crown of the
+    // place. Only a part standing on the place (its middle within 0.4 of a
+    // step along the row and a quarter of a row across) and made of pecan
+    // leaves (the image's own pecan-canopy classifier) counts: grass or a
+    // weed joined to a crown is never taken for a tree.
+    let hiddenSplit = null;
+    if (latticeInfo && phaseAt && opts.hiddenSplit !== false) {
+      hiddenSplit = { crowns_checked: 0, hidden_trees_cut_out: 0, of_them_young: 0, canopy_m2: 0 };
+      const rowSp = Math.abs(a[0] * b[1] - a[1] * b[0]) / inRow;
+      const placeXYh = (p, q) => {
+        let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+        for (let it = 0; it < 2; it++) { const uu = p + ph[0], vv = q + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+        return xy;
+      };
+      const occH = new Set();
+      for (let t = 0; t < count; t++) if (pos[t] && alive[t]) occH.add(siteOf(pos[t]));
+      for (const e of extra) if (!e.drop && e.pos) occH.add(siteOf(e.pos));
+      const cntH = new Int32Array(count + 2);
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l > 0 && l <= count) cntH[l + 1]++; }
+      for (let l = 1; l <= count + 1; l++) cntH[l] += cntH[l - 1];
+      const atH = new Int32Array(cntH[count + 1]), fillH = cntH.slice();
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l > 0 && l <= count) atH[fillH[l]++] = i; }
+      const areasH = [];
+      for (let t = 0; t < count; t++) if (pos[t] && alive[t]) areasH.push((cntH[t + 2] - cntH[t + 1]) * area);
+      const medA = areasH.length ? percentile(areasH, 50) : 10;
+      const bs = Math.max(pixel, 0.2);
+      const sc = (i, S, ah, bh) => {
+        const X = (i % w + 0.5) * pixel - S[0], Y = (h - ((i / w) | 0) - 0.5) * pixel - S[1];
+        return [X * ah[0] + Y * ah[1], X * bh[0] + Y * bh[1]];
+      };
+      for (let t = 0; t < count; t++) {
+        if (!pos[t] || !alive[t]) continue;
+        const L = t + 1, s0 = cntH[L], s1 = cntH[L + 1];
+        if ((s1 - s0) * area < 4) continue;
+        const [p, q] = pos[t];
+        const Sp = placeXYh(p, q);
+        for (const dir of [-1, 1]) {
+          const key = (p + dir) + "," + q;
+          if (occH.has(key) || vacated.has(key)) continue;
+          const Sn = placeXYh(p + dir, q);
+          const d = Math.hypot(Sn[0] - Sp[0], Sn[1] - Sp[1]);
+          if (!(d > 0.6 * inRow && d < 1.4 * inRow)) continue;
+          const ah = [(Sn[0] - Sp[0]) / d, (Sn[1] - Sp[1]) / d], bh = [-ah[1], ah[0]];
+          // the width of the crown across the row, step by step along it
+          const nb = Math.ceil((1.6 * d) / bs) + 1;
+          const wid = new Float64Array(nb);
+          let beyond = 0;
+          for (let k = s0; k < s1; k++) {
+            const i = atH[k];
+            if (labels[i] !== L) continue;
+            const [s, c] = sc(i, Sp, ah, bh);
+            if (s < 0 || s >= 1.6 * d || Math.abs(c) > 0.5 * rowSp) continue;
+            wid[Math.floor(s / bs)] += area / bs;
+            if (s > 0.5 * d) beyond++;
+          }
+          if (beyond * area < 0.4) continue;
+          hiddenSplit.crowns_checked++;
+          const sm = (k) => (wid[Math.max(0, k - 1)] + wid[k] + wid[Math.min(nb - 1, k + 1)]) / 3;
+          // the neck: the narrowest place between 0.35 and 0.9 of the way
+          let kn = -1, wn = Infinity;
+          for (let k = Math.ceil((0.35 * d) / bs); k <= Math.floor((0.9 * d) / bs); k++) if (sm(k) < wn) { wn = sm(k); kn = k; }
+          if (kn < 0) continue;
+          let wBefore = 0, wAfter = 0;
+          for (let k = 0; k < kn; k++) wBefore = Math.max(wBefore, sm(k));
+          for (let k = kn + 1; k < nb; k++) wAfter = Math.max(wAfter, sm(k));
+          const why = opts.debugHidden ? (r, extraInfo) => opts.debugHidden({ x: Sn[0], y: Sn[1], t, why: r, wn, wBefore, wAfter, ...(extraInfo || {}) }) : () => {};   // testing only
+          // (a neck: the outline narrows and widens again around the place;
+          // or a tail: it narrows to under 40 % of the big crown's width and
+          // runs on as a body of its own to the place - checked below)
+          const widens = wAfter >= Math.max((opts.hiddenNeck ?? 1.5) * wn, wn + 0.5) && wBefore >= 1.5 * wn;
+          const tail = wn <= 0.4 * wBefore && wAfter >= 0.8 * wn;
+          if (!widens && !tail) { why("no neck"); continue; }
+          const sCut = (kn + 0.5) * bs;
+          if (sc(Math.max(0, Math.min(n - 1, (h - 1 - Math.floor(pts[t][1] / pixel)) * w + Math.floor(pts[t][0] / pixel))), Sp, ah, bh)[0] >= sCut) { why("own top beyond the neck"); continue; }
+          // the part beyond the neck that is joined to the place
+          const candH = new Set();
+          let start = -1, bd = Infinity;
+          for (let k = s0; k < s1; k++) {
+            const i = atH[k];
+            if (labels[i] !== L) continue;
+            const [s, c] = sc(i, Sp, ah, bh);
+            if (s <= sCut || Math.abs(c) > 0.75 * rowSp) continue;
+            candH.add(i);
+            const dd = (s - d) ** 2 + c * c;
+            if (dd < bd) { bd = dd; start = i; }
+          }
+          if (start < 0 || Math.sqrt(bd) > 0.45 * d) { why("nothing at the place"); continue; }
+          const part = new Set([start]), stH = [start];
+          while (stH.length) {
+            const u = stH.pop(), ux = u % w;
+            for (const v of [ux > 0 ? u - 1 : -1, ux < w - 1 ? u + 1 : -1, u - w, u + w]) if (v >= 0 && v < n && candH.has(v) && !part.has(v)) { part.add(v); stH.push(v); }
+          }
+          let sS = 0, cS = 0, sMax = 0, leaf = 0;
+          for (const u of part) { const [s, c] = sc(u, Sp, ah, bh); sS += s; cS += c; if (s > sMax) sMax = s; if (small && small[u]) leaf++; }
+          const A = part.size * area, sC = sS / part.size, cC = cS / part.size;
+          const info = { A, sC: sC / d, cC: cC / rowSp, leaf: leaf / part.size, len: sMax - sCut, widens, tail };
+          if (A < 0.4 || A > 0.6 * (s1 - s0) * area) { why("size", info); continue; }
+          // (a tail: a body at least 1 m long past the neck, and not a thin
+          // strand; the rounded end of a big crown is shorter)
+          if (!widens && (sMax - sCut < Math.max(1.0, 0.8 * wn) || A / Math.max(1e-6, sMax - sCut) < 0.6 * wn)) { why("short tail", info); continue; }
+          if (Math.abs(sC - d) > 0.4 * d || Math.abs(cC) > 0.25 * rowSp || sMax > 1.6 * d) { why("not on the place", info); continue; }
+          if (small && leaf < 0.5 * part.size) { why("not pecan leaves", info); continue; }
+          const id = count + extra.length + 1;
+          for (const u of part) labels[u] = id;
+          const yg = A < 0.5 * medA;
+          extra.push(yg ? { pos: [p + dir, q], spot: Sn, size: part.size, young: true, standing: true, hidden: true } : { pos: [p + dir, q], spot: Sn, size: part.size, hidden: true });
+          occH.add(key);
+          hiddenSplit.hidden_trees_cut_out++;
+          if (yg) hiddenSplit.of_them_young++;
+          hiddenSplit.canopy_m2 += A;
+          why("cut", info);
+        }
+      }
+    }
     const total = count + extra.length;
     extra.forEach((e, k) => {
       pts.push(e.spot); knots.push(e.spot); scores.push(0); pos.push(e.pos); eligible.push(true);
@@ -4554,13 +4675,18 @@
     // there is empty): that line bends over to it (a gentle wave), and the
     // line it left is cut there (it has no tree of its colour there), so no
     // line ever runs over a crown of the other colour and lines never cross.
+    // (with STRAIGHT lines - the default, the grower: "the diagonal should be
+    // straight" - every tree keeps the colour of its planting place, also in
+    // a block thinned before: moving a tree to the next line would make that
+    // line step one tree over. Only the "bent" and "centre" lines do that.)
+    const lineStyle = opts.lineStyle ?? "straight";
     let rowRule = null;
     const thinnedT = new Uint8Array(total);
     const takenPlace = new Set();          // "p,q": its tree moved to the next line
     const recvAt = new Map();              // "num,q" -> the tree that line takes in row q
     const cutV = new Map();                // num -> v of rows where the line is cut
     const zoneRows = new Map();            // q -> [{lo, hi, par}]
-    if (latticeMode && latticeInfo && opts.thinnedBlocks !== false) {
+    if (latticeMode && latticeInfo && (opts.thinnedBlocks ?? lineStyle !== "straight") !== false) {
       const rowsT = new Map();
       for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t] && diagonal[t]) {
         const q = pos[t][1];
@@ -4696,15 +4822,16 @@
     // trees and through the places of missing trees, from field edge to field
     // edge. The places come from the planting grid fitted over the whole
     // field, so the lines are parallel, evenly spaced and never cross.
-    // (opts.lineStyle "straight", the default, as the grower drew it: straight
-    // along the planting places over the middle of every crown, bending only
-    // where it must; "centre": a smooth wavy line through the centre of every
-    // own crown; "crowns" is the same as "centre"; "lanes": older lanes)
-    const lineStyle = opts.lineStyle ?? "straight";
-    const crownWave = lineStyle === "centre" || lineStyle === "crowns";
-    const straightLines = latticeMode && (lineStyle === "straight" || crownWave) && !!phaseAt;
+    // (opts.lineStyle "straight", the default, as the grower drew it: one
+    // straight line along the planting places, over the most own crowns;
+    // "bent": straight but bending where it must to reach a crown; "centre":
+    // a smooth wavy line through the centre of every own crown; "crowns" is
+    // the same as "centre"; "lanes": older lanes)
+    const crownWave =lineStyle === "centre" || lineStyle === "crowns";
+    const straightLines = latticeMode && (lineStyle === "straight" || lineStyle === "bent" || crownWave) && !!phaseAt;
     const lanes = straightLines || (opts.lineMode || "lanes") === "lanes";
-    let bentToCanopy = 0, straightened = 0;
+    let bentToCanopy = 0, straightened = 0, straightNudged = 0, shiftedRowSteps = 0, rowsPlantedShifted = [];
+    const placesOf = new Map();            // num -> its planting places {u, v, r, p}
     const gateKinds = { tiny: 0, lean: 0, leanCore: 0, off: 0 };
     if (straightLines) {
       // the rows of the whole field, also those left out of the analysis
@@ -4714,6 +4841,43 @@
       if (fullRowSpan) { rLo = Math.min(rLo, fullRowSpan[0]); rHi = Math.max(rHi, fullRowSpan[1]); }
       rLo -= 1; rHi += 1;
       const numsS = [...new Set([...byDiag.keys()].concat(keysAll.map(numberOf)))].sort((p, q) => p - q);
+      // (a row PLANTED SHIFTED along, e.g. Bennett's young rows: in it the
+      // places of nearly every diagonal jump the same way off the straight
+      // line through the places of the rows around - not one line's place
+      // off by a wobble of the fitted grid. Only there do straight lines
+      // step over.)
+      const shiftedRows = new Set();
+      if (lineStyle === "straight") {
+        const jumps = new Map();
+        for (const num of numsS) {
+          const k = first - (num - 1) * sign, sp = [];
+          for (let r = rLo; r <= rHi; r++) {
+            const xy = spotOnGrid((k + r * stepDir[0]) * stepDir[1], r);
+            if (xy && lineFieldAt(xy[0], xy[1])) sp.push({ u: U(xy), v: V(xy), r });
+          }
+          if (sp.length < 5) continue;
+          const mv = sp.reduce((s2, p) => s2 + p.v, 0) / sp.length, mu = sp.reduce((s2, p) => s2 + p.u, 0) / sp.length;
+          let sxy = 0, sxx = 0;
+          for (const p of sp) { sxy += (p.v - mv) * (p.u - mu); sxx += (p.v - mv) ** 2; }
+          const b = sxx > 0 ? sxy / sxx : slope, a = mu - b * mv;
+          const res = sp.map((p) => p.u - (a + b * p.v));
+          sp.forEach((p, k2) => {
+            const nb = [];
+            for (let j = Math.max(0, k2 - 4); j <= Math.min(sp.length - 1, k2 + 4); j++) if (j !== k2) nb.push(res[j]);
+            if (nb.length < 3) return;
+            if (!jumps.has(p.r)) jumps.set(p.r, []);
+            jumps.get(p.r).push(res[k2] - percentile(nb, 50));
+          });
+        }
+        for (const [r, js] of jumps) {
+          if (js.length < 4) continue;
+          const md = percentile(js, 50);
+          if (Math.abs(md) <= 0.2 * inRow) continue;
+          const same = js.filter((j) => Math.sign(j) === Math.sign(md) && Math.abs(j) > 0.12 * inRow).length;
+          if (same >= 0.7 * js.length) shiftedRows.add(r);
+        }
+        rowsPlantedShifted = [...shiftedRows].sort((p, q) => p - q);
+      }
       const edgeLen = (u0, v0, dir, sl) => {
         let d = 0;
         for (let s = 0.5; s < 2000; s += 0.5) { const [x, y] = toXY(u0 + dir * sl * s, v0 + dir * s); if (!lineFieldAt(x, y)) break; d = s; }
@@ -4882,15 +5046,15 @@
             const rc = recvAt.get(num + "," + r);
             if (rc !== undefined && aliveAll[rc]) {
               const xy2 = spotOnGrid(pos[rc][0], r) || mids[rc];
-              spots.push({ u: U(xy), v: V(xy) });
-              ks.push({ u: U(xy2), v: V(xy2), su: U(xy2), sv: V(xy2), t: rc });
+              spots.push({ u: U(xy), v: V(xy), r, p });
+              ks.push({ u: U(xy2), v: V(xy2), su: U(xy2), sv: V(xy2), t: rc, recv: true });
               continue;
             }
             const inZone = (zoneRows.get(r) || []).some((s) => p >= s.lo - 1 && p <= s.hi + 1);
             const own = siteT.get(p + "," + r);
             if (inZone && (takenPlace.has(p + "," + r) || own === undefined || diagonal[own] !== num)) {
               const fu = freeU(num, r, V(xy));
-              spots.push({ u: U(xy), v: V(xy) });
+              spots.push({ u: U(xy), v: V(xy), r, p });
               if (fu !== null) { ks.push({ u: fu, v: V(xy), su: fu, sv: V(xy), t: undefined, free: true }); continue; }
               if (takenPlace.has(p + "," + r)) continue;
             }
@@ -4915,20 +5079,34 @@
           // stands in the image beside it, at the field edge)
           if (!lineFieldAt(xy[0], xy[1]) && t === undefined) continue;
           const su = U(xy), sv = V(xy);
-          spots.push({ u: su, v: sv });
+          spots.push({ u: su, v: sv, r, p });
           ks.push({ u: su, v: sv, su, sv, t });
         }
         if (!ks.length) continue;
         ks.sort((p, q) => p.v - q.v);
         spots.sort((p, q) => p.v - q.v);
+        placesOf.set(num, spots);
         // the straight line through this diagonal's planting places
-        let A0, B0 = slope;
+        let A0, B0 = slope, shiftedV = new Set();
         if (spots.length >= 2) {
-          const mv = spots.reduce((s2, p) => s2 + p.v, 0) / spots.length, mu = spots.reduce((s2, p) => s2 + p.u, 0) / spots.length;
-          let sxy = 0, sxx = 0;
-          for (const p of spots) { sxy += (p.v - mv) * (p.u - mu); sxx += (p.v - mv) ** 2; }
-          if (sxx > 0) B0 = sxy / sxx;
-          A0 = mu - B0 * mv;
+          // (straight lines: fitted on the places that lie on one line - a
+          // row planted shifted along (Bennett's young rows) is left out of the
+          // fit, and the line steps over to it in that row)
+          let use = spots;
+          if (shiftedRows.size) {
+            const keep = spots.filter((p) => !shiftedRows.has(p.r));
+            if (keep.length >= Math.max(2, 0.5 * spots.length) && keep.length < spots.length) {
+              use = keep;
+              for (const p of spots) if (shiftedRows.has(p.r)) shiftedV.add(Math.round(p.v * 100));
+            }
+          }
+          {
+            const mv = use.reduce((s2, p) => s2 + p.v, 0) / use.length, mu = use.reduce((s2, p) => s2 + p.u, 0) / use.length;
+            let sxy = 0, sxx = 0;
+            for (const p of use) { sxy += (p.v - mv) * (p.u - mu); sxx += (p.v - mv) ** 2; }
+            B0 = sxx > 0 ? sxy / sxx : slope;
+            A0 = mu - B0 * mv;
+          }
         } else A0 = spots[0].u - B0 * spots[0].v;
         const ref = (v) => A0 + B0 * v;
         // (crowns of this line off the planting grid, e.g. a tree planted
@@ -5006,7 +5184,7 @@
           // goes on through it. Where one straight line passes all the gates,
           // the diagonal is that straight line; elsewhere it bends only where
           // it must, and only as much as it must.
-          const gates = ks.concat(offExtra).map((kk) => {
+          const gateOf = (kk) => {
             // (a line passing between the trees of a block thinned before: a
             // narrow gate, so the lines sharing the open ground stay in order)
             if (kk.free) return { v: kk.sv, lo: kk.su - 0.03 * inRow - ref(kk.sv), hi: kk.su + 0.03 * inRow - ref(kk.sv), m: 0.03 * inRow };
@@ -5105,7 +5283,151 @@
             for (let u = core.u - pixel / 2; u >= lim0; u -= pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; lo = u; }
             for (let u = core.u + pixel / 2; u <= lim1; u += pixel / 2) { if (depthAtUV(u, core.v, L) < need) break; hi = u; }
             return { v: core.v, lo: lo - ref(core.v), hi: hi - ref(core.v), m: 0.3 * core.d };
-          }).filter(Boolean).sort((p, q) => p.v - q.v);
+          };
+          const gates = ks.concat(offExtra).map((kk) => { const g = gateOf(kk); if (g) g.kk = kk; return g; }).filter(Boolean).sort((p, q) => p.v - q.v);
+          if (!gates.length) continue;
+          if (lineStyle === "straight") {
+            // ONE STRAIGHT LINE (the grower: "the diagonal should be straight"),
+            // from field edge to field edge: of the straight lines that keep
+            // within 0.4 of a tree spacing of this diagonal's planting places
+            // (so the lines never meet), the one over the most of its own
+            // crowns, through their middle where it can. It never steps over:
+            // a row planted shifted along is left out of the fit and the line
+            // runs on straight through it (the place where the pecan should
+            // be by the spacing is marked on the line). Only with
+            // opts.straightStep it steps over to a shifted row's trees, and
+            // only with opts.thinnedBlocks to the tree it takes in a block
+            // thinned before.
+            for (const g of gates) g.shifted = !!opts.straightStep && !g.kk.extraOff && !g.kk.free && !g.kk.recv && shiftedV.has(Math.round(g.kk.sv * 100)) && Math.abs(g.kk.su - ref(g.kk.sv)) > 0.2 * inRow;
+            const hard = gates.filter((g) => g.kk.free || g.kk.recv || g.shifted), soft = gates.filter((g) => !(g.kk.free || g.kk.recv || g.shifted));
+            shiftedRowSteps += gates.filter((g) => g.shifted).length;
+            const g0 = gates[0], gN = gates[gates.length - 1];
+            const vA = g0.v - edgeLen(ref(g0.v), g0.v, -1, B0), vB = gN.v + edgeLen(ref(gN.v), gN.v, 1, B0);
+            const span = Math.max(1e-6, vB - vA), lim = (opts.straightReach ?? 0.4) * inRow;
+            // (the whole outline of each own crown, as the stretch of it at
+            // every step across the rows: the line is over the crown where it
+            // passes any of these stretches)
+            const binV = Math.max(pixel, 0.2);
+            for (const g of soft) {
+              const t = g.kk.t;
+              g.runs = [];
+              g.clo = g.lo; g.chi = g.hi;
+              if (t === undefined) continue;
+              const L = t + 1, bb = box[L];
+              if (!bb || !(bb[2] >= bb[0])) continue;
+              const runs = new Map();
+              for (let y = bb[1]; y <= bb[3]; y++) for (let x = bb[0]; x <= bb[2]; x++) {
+                if (labels[y * w + x] !== L) continue;
+                const xy = [(x + 0.5) * pixel, (h - y - 0.5) * pixel];
+                const vv = V(xy), kb = Math.round(vv / binV), o = U(xy) - ref(kb * binV);
+                const r = runs.get(kb);
+                if (!r) runs.set(kb, [o, o]); else { if (o < r[0]) r[0] = o; if (o > r[1]) r[1] = o; }
+              }
+              // (from the middle of its outer pixels: a line counted as over the
+              // crown runs clearly inside its outline, not along its rim)
+              for (const [kb, [lo, hi]] of runs) g.runs.push({ f: (kb * binV - vA) / span, v: kb * binV, lo, hi });
+            }
+            const pre = soft.map((g) => ({ f: (g.v - vA) / span, lo: g.lo, hi: g.hi, runs: g.runs, tree: g.kk.t !== undefined }));
+            // (first over every crown it can, then through their middle, then
+            // near the planting places)
+            const score2 = (eA, eB) => {
+              let sc2 = -0.05 * (Math.abs(eA) + Math.abs(eB)) / inRow;
+              const dE = eB - eA;
+              for (const g of pre) {
+                const o = eA + dE * g.f;
+                if (!g.tree) { if (o >= g.lo && o <= g.hi) sc2 += 0.2; continue; }
+                if (o >= g.lo && o <= g.hi) { sc2 += 11 + (1 - Math.abs(o - 0.5 * (g.lo + g.hi)) / Math.max(1e-6, 0.5 * (g.hi - g.lo))); continue; }
+                for (const r of g.runs) { const o2 = eA + dE * r.f; if (o2 >= r.lo && o2 <= r.hi) { sc2 += 10; break; } }
+              }
+              return sc2;
+            };
+            let best = null;
+            const st = Math.max(0.05, Math.min(0.1, lim / 15));
+            for (let eA = -lim; eA <= lim + 1e-9; eA += st) for (let eB = -lim; eB <= lim + 1e-9; eB += st) {
+              const s2 = score2(eA, eB);
+              if (!best || s2 > best.s) best = { s: s2, eA, eB };
+            }
+            for (const fine of [0.025, 0.01]) {
+              const c0 = best;
+              for (let dA = -4; dA <= 4; dA++) for (let dB = -4; dB <= 4; dB++) {
+                const eA = Math.max(-lim, Math.min(lim, c0.eA + dA * fine)), eB = Math.max(-lim, Math.min(lim, c0.eB + dB * fine));
+                const s2 = score2(eA, eB);
+                if (s2 > best.s) best = { s: s2, eA, eB };
+              }
+            }
+            const at = (v) => ref(v) + best.eA + (best.eB - best.eA) * (v - vA) / span;
+            const pathS = [[at(vA), vA]];
+            // (a block thinned before: over to the tree this line takes in
+            // that row - or the open ground it passes between the trees - and
+            // straight back, within half a row before and after)
+            const dJ = 0.45 * rowSpacing;
+            let k2 = 0;
+            while (k2 < hard.length) {
+              let k3 = k2;
+              while (k3 + 1 < hard.length && hard[k3 + 1].v - hard[k3].v < 2 * dJ) k3++;
+              const va = Math.max(vA, hard[k2].v - dJ), vb = Math.min(vB, hard[k3].v + dJ);
+              if (va > pathS[pathS.length - 1][1]) pathS.push([at(va), va]);
+              for (let k = k2; k <= k3; k++) { const g = hard[k]; pathS.push([ref(g.v) + 0.5 * (g.lo + g.hi), Math.max(g.v, pathS[pathS.length - 1][1] + 0.1)]); }
+              if (vb > pathS[pathS.length - 1][1]) pathS.push([at(vb), vb]);
+              k2 = k3 + 1;
+            }
+            if (vB > pathS[pathS.length - 1][1]) pathS.push([at(vB), vB]);
+            if (hard.length) bentToCanopy++;
+            if (opts.debugGate) opts.debugGate(num, ks.map((kk) => ({ su: kk.su, sv: kk.sv, t: kk.t, free: !!kk.free })), gates.map((g) => ({ v: g.v, lo: g.lo + ref(g.v), hi: g.hi + ref(g.v), clo: g.clo === undefined ? null : g.clo + ref(g.v), chi: g.chi === undefined ? null : g.chi + ref(g.v), t: g.kk.t, xyLo: toXY(g.lo + ref(g.v), g.v), xyHi: toXY(g.hi + ref(g.v), g.v), atU: at(g.v), hard: !!(g.kk.free || g.kk.recv), hit: g.clo === undefined ? null : (at(g.v) >= g.clo + ref(g.v) && at(g.v) <= g.chi + ref(g.v)) })), pathS.map(([u, v]) => toXY(u, v)), best);   // testing only
+            // (a crown the straight line just misses - it stands a little off
+            // its planting place - is still crossed: the line is nudged over to
+            // it by at most half a metre, the nudge spread smoothly over the
+            // row before and after, so the line still reads straight)
+            const nudgeMax = opts.straightNudge ?? Math.min(0.5, 0.1 * inRow), R = 0.5 * rowSpacing;
+            const bends = [];
+            if (nudgeMax > 0) for (const g of soft) {
+              if (g.kk.t === undefined || !g.runs.length) continue;
+              const oAt = (f) => best.eA + (best.eB - best.eA) * f;
+              if (g.runs.some((r) => oAt(r.f) >= r.lo && oAt(r.f) <= r.hi)) continue;
+              // (through the middle of the crown's stretch nearest the line
+              // when the nudge allows, else just over its edge)
+              let pick = null;
+              for (const r of g.runs) {
+                const o = oAt(r.f), mg = Math.min(0.25, 0.5 * (r.hi - r.lo));
+                const mid = 0.5 * (r.lo + r.hi) - o, edgeD = o < r.lo ? r.lo + mg - o : r.hi - mg - o;
+                const need = Math.abs(mid) <= nudgeMax ? mid : edgeD;
+                if (!pick || Math.abs(need) < Math.abs(pick.d)) pick = { v: r.v, d: need };
+              }
+              if (opts.debugBend) opts.debugBend(num, g.kk.t, pick, hard.map((hg) => hg.v), bends.map((b2) => b2.v));   // testing only
+              if (!pick || Math.abs(pick.d) > nudgeMax || hard.some((hg) => Math.abs(hg.v - pick.v) < R + 0.45 * rowSpacing)) continue;
+              if (bends.some((b2) => Math.abs(b2.v - pick.v) < R)) continue;
+              bends.push(pick);
+            }
+            const bumpOf = (v, list) => {
+              let s2 = 0;
+              for (const b2 of list) { const x = Math.abs(v - b2.v) / R; if (x < 1) s2 += b2.d * 0.5 * (1 + Math.cos(Math.PI * x)); }
+              return s2;
+            };
+            // (a nudge that would take the line off another crown is not made)
+            const hitWith = (g, list) => g.runs.some((r) => { const o = best.eA + (best.eB - best.eA) * r.f + bumpOf(r.v, list); return o >= r.lo && o <= r.hi; });
+            for (let k = bends.length - 1; k >= 0; k--) {
+              const others = bends.filter((_, j) => j !== k);
+              const lost = soft.some((g) => g.kk.t !== undefined && g.runs.length && Math.abs(g.v - bends[k].v) < 2 * R && hitWith(g, others) && !hitWith(g, bends));
+              if (lost) bends.splice(k, 1);
+            }
+            straightNudged += bends.length;
+            const bump = (v) => bumpOf(v, bends);
+            const line = [];
+            let kp = 0;
+            for (let v = vA; v <= vB + 1e-9; v += 0.25) {
+              while (kp + 1 < pathS.length - 1 && pathS[kp + 1][1] < v) kp++;
+              const [ua, va] = pathS[kp], [ub, vb] = pathS[Math.min(kp + 1, pathS.length - 1)];
+              const f = vb > va ? Math.min(1, Math.max(0, (v - va) / (vb - va))) : 0;
+              const onPath = ua + f * (ub - ua);
+              // (the jog of a block thinned before is followed as it is; the
+              // straight stretches get the nudges)
+              const straightHere = Math.abs(onPath - at(v)) < 1e-6;
+              line.push([straightHere ? at(v) + bump(v) : onPath, v]);
+            }
+            line.knots = [];
+            uvLines.set(num, line);
+            continue;
+          }
           for (let q = 1; q < gates.length; q++) gates[q].v = Math.max(gates[q].v, gates[q - 1].v + 0.5);
           const path = tautString(gates).map(([v, dw, gi]) => [ref(v) + dw, v, gates[gi].m]);
           if (opts.debugGate) opts.debugGate(num, ks.map((kk) => ({ su: kk.su, sv: kk.sv, t: kk.t, free: !!kk.free })), gates.map((g) => ({ v: g.v, lo: g.lo + ref(g.v), hi: g.hi + ref(g.v) })), path);   // testing only
@@ -6108,6 +6430,7 @@
       if (!pos[t]) flags.push("OFF_GRID");
       if (inferred[t]) flags.push("INFERRED_FROM_SPACING");
       if (young[t]) flags.push("YOUNG_TREE");
+      if (t >= count && extra[t - count] && extra[t - count].hidden) flags.push("CUT_FROM_NEIGHBOUR");
       if (pieces[t] > 1) flags.push("MERGED_SPLIT_CROWN");
       if (alt.moved[t]) flags.push("MOVED_ACROSS_GAP");
       if (checkPlace[t]) flags.push("CHECK_PLACE");
@@ -6131,11 +6454,41 @@
     let fieldPixels = 0, canopyPixels = 0;
     for (let i = 0; i < n; i++) { fieldPixels += valid[i]; canopyPixels += mask[i]; }
     const bearing = (v) => ((Math.atan2(v[0], v[1]) * 180) / Math.PI + 360) % 180;
+    // The planting places on each line: where it crosses the middle of each
+    // row - the place where the pecan should be by the spacing - with the
+    // pecan standing there (none: an empty place).
+    // [x, y, grid_row, grid_tree, crown id or null]
+    const linePlaces = new Map();
+    for (const [number, pieces3] of lines) {
+      const sp = placesOf.get(number);
+      if (!sp || !pieces3.length || !byDiag.has(number)) continue;
+      const out2 = [];
+      for (const s of sp) {
+        let hit = null;
+        for (const pc of pieces3) {
+          for (let k = 1; k < pc.length && !hit; k++) {
+            const va = V(pc[k - 1]), vb = V(pc[k]);
+            if (va === vb || (va - s.v) * (vb - s.v) > 0) continue;
+            const f = (s.v - va) / (vb - va);
+            hit = [pc[k - 1][0] + f * (pc[k][0] - pc[k - 1][0]), pc[k - 1][1] + f * (pc[k][1] - pc[k - 1][1])];
+          }
+          if (hit) break;
+        }
+        if (!hit) continue;
+        let t = siteT.get(s.p + "," + s.r);
+        if (t === undefined || !aliveAll[t] || diagonal[t] !== number) {
+          const l = labelAt(hit[0], hit[1]);
+          t = l > 0 && diagOfLabel[l] === number ? l - 1 : undefined;
+        }
+        out2.push([+hit[0].toFixed(2), +hit[1].toFixed(2), s.r - minJ + 1, s.p - minI + 1, t === undefined ? null : "C" + String(t + 1).padStart(5, "0")]);
+      }
+      linePlaces.set(number, out2);
+    }
     return {
       crowns,
       // (guide: a diagonal with no tree in the rows analysed, drawn on through
       // the rows left out so the lines cover the whole field)
-      diagonals: [...lines.entries()].map(([number, pieces3]) => (byDiag.has(number) ? { number, pieces: pieces3 } : { number, pieces: pieces3, guide: true })),
+      diagonals: [...lines.entries()].map(([number, pieces3]) => (byDiag.has(number) ? { number, pieces: pieces3, places: linePlaces.get(number) || [] } : { number, pieces: pieces3, guide: true })),
       // empty planting places in the planted rows (x, y in metres), each with
       // the diagonal (so the colour) of its place
       empty_places: emptyPlaces,
@@ -6170,6 +6523,7 @@
         young_flat_patches_not_counted: youngFlat,
         young_saplings_on_their_planting_place: youngOnPlace,
         young_with_own_top_beside_big_crowns: youngOwnTop,
+        hidden_pecans_cut_out_of_big_crowns: hiddenSplit,
         not_pecan_off_grid: notPecan,
         thinned_before: rowRule,
         grass_at_crown_edges: grassTrim,
@@ -6191,6 +6545,11 @@
         design_ft: design,
         line_style: straightLines ? (crownWave ? "centre" : "straight") : "lanes",
         line_bends_to_reach_canopy: bentToCanopy,
+        straight_lines_nudged_half_a_metre_to_reach_a_crown: straightNudged,
+        straight_lines_step_over_in_rows_planted_shifted: shiftedRowSteps,
+        // (rows planted shifted along: the straight lines run on through them
+        // at the place where the pecan should be by the spacing)
+        rows_planted_shifted_lines_kept_straight: rowsPlantedShifted.map((r) => r - minJ + 1),
         line_gates_small_or_leaning_crowns: gateKinds,
         line_stretches_straightened_to_keep_apart: straightened,
         crown_pixels_reassigned_by_planting_place: regrown,
@@ -6228,6 +6587,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-07i",
+    VERSION: "2026-12-11a",
   };
 })();

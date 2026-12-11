@@ -264,6 +264,7 @@
       crowns: L.layerGroup(),
       lines: { EVEN: L.layerGroup(), ODD: L.layerGroup() },
       arrows: { EVEN: L.layerGroup(), ODD: L.layerGroup() },
+      places: { EVEN: L.layerGroup(), ODD: L.layerGroup() },
       labels: L.layerGroup(),
       treeLabels: L.layerGroup(),
       missing: L.layerGroup(),
@@ -944,7 +945,7 @@
 
   function resetState() {
     for (const group of [layers.image, layers.crowns, layers.labels, layers.treeLabels, layers.missing, layers.start, layers.select, layers.draw]) group.clearLayers();
-    for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
+    for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); layers.places[f].clearLayers(); }
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
     Object.assign(state, {
       loaded: false, crowns: new Map(), diagonals: new Map(), guides: [], empties: [], selected: null, selectedDiagonal: null,
@@ -1104,6 +1105,9 @@
       state.diagonals.set(d.number, {
         number: d.number, family: family(d.number), pieces,
         length: pieces.reduce((s, p) => s + pathLength(p), 0), props: {},
+        // (the planting places on the line: where the pecan should be by the
+        // spacing, with the pecan standing there or none)
+        places: (d.places || []).map(([x, y, row, place, id]) => ({ x, y, row, place, id })),
       });
     }
     // Missing trees: the empty planting places inside the planted rows, from
@@ -1367,7 +1371,7 @@
   }
 
   function drawDiagonals() {
-    for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); }
+    for (const f of ["EVEN", "ODD"]) { layers.lines[f].clearLayers(); layers.arrows[f].clearLayers(); layers.places[f].clearLayers(); }
     layers.labels.clearLayers();
     // A missing tree (an empty planting place by the spacing): a small red
     // dot with a white rim, on its own layer (Layers: Missing trees)
@@ -1403,6 +1407,15 @@
         line.on("click", (e) => onDiagonalClick(d, e));
         line.addTo(layers.lines[d.family]);
         d.lineLayers.push(line);
+      }
+      // where the pecan should be by the spacing: a small dot on the line in
+      // the middle of every row (Layers: Planting places on the lines)
+      for (const p of d.places || []) {
+        const c = p.id ? state.crowns.get(p.id) : null;
+        const there = c && !c.removed && c.props.diagonal === d.number;
+        L.circleMarker(toLL([p.x, p.y]), { radius: 2.6, renderer: renderers.lines, pane: "main", color: colour, weight: 1.4, fill: true, fillColor: there ? "#ffffff" : colour, fillOpacity: 1 })
+          .bindTooltip(`Planting place: row ${p.row}, place ${p.place}, where the pecan of ${d.family} diagonal ${dname(d.number)} should be by the spacing. ${there ? `Pecan ${p.id} stands here.` : "No pecan of this line stands here (missing tree, or thinned before)."}`, { sticky: true, className: "crown-tip", direction: "top", offset: [0, -6] })
+          .addTo(layers.places[d.family]);
       }
       const end = diagonalEnd(d);
       d.end = end;
@@ -1481,6 +1494,13 @@
     const show = want && zoomOk && !state.startOnly;
     if (show && !map.hasLayer(layers.labels)) layers.labels.addTo(map);
     if (!show && map.hasLayer(layers.labels)) map.removeLayer(layers.labels);
+    // the planting places on the lines: only when zoomed in to a few trees
+    // across (at the whole field they would hide the crowns)
+    for (const f of ["EVEN", "ODD"]) {
+      const on = !!($("layer-places") && $("layer-places").checked) && $("layer-" + f.toLowerCase()).checked && !state.startOnly && map.getZoom() >= state.fitZoom + 2;
+      if (on && !map.hasLayer(layers.places[f])) layers.places[f].addTo(map);
+      if (!on && map.hasLayer(layers.places[f])) map.removeLayer(layers.places[f]);
+    }
     const note = $("map-note");
     if (want && !zoomOk && !state.startOnly) {
       note.textContent = "Zoom in to read the canopy total at the end of each line";
@@ -1769,7 +1789,7 @@
       const sh = pc.rows_shifted_along || [];
       const rowList = (v) => (v.length > 1 ? `${v.slice(0, -1).join(", ")} and ${v[v.length - 1]}` : String(v[0]));
       const shTxt = sh.length
-        ? ` Row${sh.length === 1 ? "" : "s"} ${rowList(sh.map((r) => r.row))} ${sh.length === 1 ? "was" : "were"} planted ${fmt1(Math.min(...sh.map((r) => Math.abs(r.shift_ft))))}${sh.length > 1 ? `–${fmt1(Math.max(...sh.map((r) => Math.abs(r.shift_ft))))}` : ""} ft along from the neighbouring rows (the whole row, same spacing): their planting places follow their own trees.`
+        ? ` Row${sh.length === 1 ? "" : "s"} ${rowList(sh.map((r) => r.row))} ${sh.length === 1 ? "was" : "were"} planted ${fmt1(Math.min(...sh.map((r) => Math.abs(r.shift_ft))))}${sh.length > 1 ? `–${fmt1(Math.max(...sh.map((r) => Math.abs(r.shift_ft))))}` : ""} ft along from the neighbouring rows (the whole row, same spacing)${ds.line_style === "straight" ? ": the straight diagonals keep to the spacing of the other rows, so the trees there stand beside their line." : ": their planting places follow their own trees."}`
         : " Every row lines up with its neighbours: the trees stand straight across the rows.";
       items.push([equal ? true : null, `Equal spacing (as planted): trees ${fmt1(inFt)} ft apart in the row, rows ${fmt1(gapFt)} ft apart${dft ? ` (design ${dft[0]} × ${dft[1]} ft)` : ""}; row by row ${fmt1(pc.in_row_ft.min)}–${fmt1(pc.in_row_ft.max)} ft in ${fmtInt(pc.rows_checked)} rows.${shTxt}`, ""]);
     }
@@ -1795,6 +1815,14 @@
       const onPlace = ds.young_saplings_on_their_planting_place || 0, ownTop = ds.young_with_own_top_beside_big_crowns || 0;
       if (onPlace) items.push([true, `${fmtInt(onPlace)} young sapling${onPlace === 1 ? "" : "s"} counted right on ${onPlace === 1 ? "its" : "their"} planting place on the row line, on the tree strip, although the DSM shows ${onPlace === 1 ? "it" : "them"} flat (a one- or two-year sapling is too thin for the drone's elevation model).`, ""]);
       if (ownTop) items.push([true, `${fmtInt(ownTop)} young tree${ownTop === 1 ? "" : "s"} split off a big neighbour's crown: ${ownTop === 1 ? "it has its" : "each has its"} own top in the DSM on ${ownTop === 1 ? "its" : "its own"} planting place, with a dip to the ground between ${ownTop === 1 ? "it" : "them"} and the neighbour.`, ""]);
+      const hid = ds.hidden_pecans_cut_out_of_big_crowns;
+      if (hid && hid.hidden_trees_cut_out) items.push([true, `${fmtInt(hid.hidden_trees_cut_out)} hidden pecan${hid.hidden_trees_cut_out === 1 ? "" : "s"} cut out of the crown beside ${hid.hidden_trees_cut_out === 1 ? "it" : "them"} (flag CUT_FROM_NEIGHBOUR): the big crown narrows to a neck at the spacing and the canopy past it stands on an empty planting place of the row, made of pecan leaves. The overlap is cut straight across the row at the neck, and that canopy (${fmtArea(hid.canopy_m2)}) becomes the hidden tree's own crown${hid.of_them_young ? `, ${fmtInt(hid.of_them_young)} of them young` : ""}.`, ""]);
+    }
+    {
+      const nud = ds.straight_lines_nudged_half_a_metre_to_reach_a_crown, steps = ds.straight_lines_step_over_in_rows_planted_shifted;
+      const shR = ds.rows_planted_shifted_lines_kept_straight || [];
+      const rowList = (v) => (v.length > 1 ? `${v.slice(0, -1).join(", ")} and ${v[v.length - 1]}` : String(v[0]));
+      if (ds.line_style === "straight" && nud !== undefined) items.push([true, `Every diagonal is one straight line from field edge to field edge, through the planting places by the spacing (a small dot on the line in the middle of every row shows where the pecan should be; white = a pecan stands there)${nud ? `; ${fmtInt(nud)} times nudged by at most half a metre to reach a crown standing a little off its place` : ""}${steps ? `; it steps over to the place in ${fmtInt(steps)} row crossing${steps === 1 ? "" : "s"} where a row is planted shifted along` : ""}.${shR.length && !steps ? ` Row${shR.length === 1 ? "" : "s"} ${rowList(shR)} ${shR.length === 1 ? "was" : "were"} planted shifted along from the other rows: the lines run on straight through ${shR.length === 1 ? "it" : "them"} at the place where the pecan should be by the spacing, so the trees there stand beside their line (they keep its colour).` : ""} No line steps over or crosses another; in a block thinned before every tree keeps the colour of its planting place (Analyse: lines “bent” make such blocks alternate).`, ""]);
     }
     // what was left out as no pecan (engine checks against the planting grid
     // and the tree height)
@@ -1943,6 +1971,7 @@
       const facts = [["Canopy", fmtArea(c.area)]];
       if (Number.isFinite(Number(p.height_top_m)) && p.height_top_m !== null) facts.push(["Tree height", fmtFt1(Number(p.height_top_m))]);
       if (/YOUNG_TREE/.test(p.review_flags || "")) facts.push(["Young tree", "yes (small crown on its planting position)"]);
+      if (/CUT_FROM_NEIGHBOUR/.test(p.review_flags || "")) facts.push(["Hidden tree", "yes (it grew into the crown beside it and was cut off there, on its own planting place)"]);
       if (p.grid_row !== undefined && p.grid_row !== null) facts.push(["Row / tree", `${p.grid_row} / ${p.grid_tree}`]);
       if (c.origDiagonal !== null && c.origDiagonal !== c.diagonal) facts.push(["Notebook diagonal", dname(c.origDiagonal)]);
       if (c.members.length) facts.push(["Merged pieces", c.members.join(", ")]);
@@ -2957,7 +2986,7 @@
     $("btn-help").addEventListener("click", () => $("help-modal").showModal());
     $("link-about").addEventListener("click", (e) => { e.preventDefault(); $("about-modal").showModal(); });
 
-    for (const id of ["layer-image", "layer-crowns", "layer-even", "layer-odd", "layer-labels", "layer-missing"]) $(id).addEventListener("change", applyLineVisibility);
+    for (const id of ["layer-image", "layer-crowns", "layer-even", "layer-odd", "layer-labels", "layer-missing", "layer-places"]) $(id).addEventListener("change", applyLineVisibility);
     for (const id of ["layer-crowns", "layer-treelabels"]) $(id).addEventListener("change", drawTreeLabels);
     $("fill-opacity").addEventListener("input", (e) => { state.fillOpacity = +e.target.value; restyleCrowns(); });
 
