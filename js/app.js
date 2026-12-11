@@ -840,7 +840,7 @@
         for (const [k, blk] of choice.blocks.entries()) {
           const label = `${blk.name[0].toUpperCase()}${blk.name.slice(1)} (${k + 1} of ${choice.blocks.length})`;
           try {
-            parts.push(await PecanAnalysis.analyze({ rgba, width: W, height: H, pixel, surface }, { ...baseOpts, designFt: blk.designFt, area: blk.area, rows: null }, (text) => setLoading(`${label}: ${text}`)));
+            parts.push(await PecanAnalysis.analyze({ rgba, width: W, height: H, pixel, surface, fine: rgba.fine || null }, { ...baseOpts, designFt: blk.designFt, area: blk.area, rows: null }, (text) => setLoading(`${label}: ${text}`)));
             names.push(blk.name);
           } catch (err) {
             console.warn(err);
@@ -851,7 +851,7 @@
         result = mergeBlocks(parts, names);
         if (failed.length) result.settings.blocks_not_analysed = failed;
       } else {
-        result = await PecanAnalysis.analyze({ rgba, width: W, height: H, pixel, surface }, baseOpts, (text) => setLoading(text));
+        result = await PecanAnalysis.analyze({ rgba, width: W, height: H, pixel, surface, fine: rgba.fine || null }, baseOpts, (text) => setLoading(text));
       }
     } catch (err) {
       URL.revokeObjectURL(url);
@@ -1816,13 +1816,20 @@
       if (onPlace) items.push([true, `${fmtInt(onPlace)} young sapling${onPlace === 1 ? "" : "s"} counted right on ${onPlace === 1 ? "its" : "their"} planting place on the row line, on the tree strip, although the DSM shows ${onPlace === 1 ? "it" : "them"} flat (a one- or two-year sapling is too thin for the drone's elevation model).`, ""]);
       if (ownTop) items.push([true, `${fmtInt(ownTop)} young tree${ownTop === 1 ? "" : "s"} split off a big neighbour's crown: ${ownTop === 1 ? "it has its" : "each has its"} own top in the DSM on ${ownTop === 1 ? "its" : "its own"} planting place, with a dip to the ground between ${ownTop === 1 ? "it" : "them"} and the neighbour.`, ""]);
       const hid = ds.hidden_pecans_cut_out_of_big_crowns;
-      if (hid && hid.hidden_trees_cut_out) items.push([true, `${fmtInt(hid.hidden_trees_cut_out)} hidden pecan${hid.hidden_trees_cut_out === 1 ? "" : "s"} cut out of the crown beside ${hid.hidden_trees_cut_out === 1 ? "it" : "them"} (flag CUT_FROM_NEIGHBOUR): the big crown narrows to a neck at the spacing and the canopy past it stands on an empty planting place of the row, made of pecan leaves. The overlap is cut straight across the row at the neck, and that canopy (${fmtArea(hid.canopy_m2)}) becomes the hidden tree's own crown${hid.of_them_young ? `, ${fmtInt(hid.of_them_young)} of them young` : ""}.`, ""]);
+      if (hid && hid.hidden_trees_cut_out) items.push([true, `${fmtInt(hid.hidden_trees_cut_out)} pecan${hid.hidden_trees_cut_out === 1 ? "" : "s"} cut out of a neighbour's crown (flag CUT_FROM_NEIGHBOUR): every planting place (dot on the line) under canopy is a pecan, so a crown covering two or three dots is two or three trees. It is cut between the dots by the spacing, along the low gap between the crowns, and each part (${fmtArea(hid.canopy_m2)} in all) becomes the crown of its own dot, in the colour of its own diagonal${hid.of_them_young ? `; ${fmtInt(hid.of_them_young)} of them young` : ""}.`, ""]);
+      const still = ds.empty_dots_still_under_canopy;
+      if (Number.isFinite(still)) items.push([still === 0 ? true : null, still ? `${fmtInt(still)} empty planting place${still === 1 ? "" : "s"} still under canopy without a crown of ${still === 1 ? "its" : "their"} own: worth a look.` : "Every planting place under canopy has its own crown.", ""]);
+      const dc = ds.crowns_cut_between_their_diagonals;
+      if (dc && dc.canopy_given_to_the_tree_of_its_diagonal_m2) items.push([true, `Each crown is crossed only by its own diagonal: between two trees of a row the border runs midway between their two diagonals, along the low gap between the crowns. ${fmtArea(dc.canopy_given_to_the_tree_of_its_diagonal_m2)} of canopy lying on a neighbour's diagonal went to that neighbour${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch ? `; ${fmtInt(dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch)} loose piece${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch === 1 ? "" : "s"} off ${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch === 1 ? "its" : "their"} own diagonal went to the tree ${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch === 1 ? "it grows" : "they grow"} from` : ""}.`, ""]);
+      const rb = ds.crowns_kept_in_their_own_row;
+      if (rb && rb.crowns_reaching_into_the_next_row) items.push([true, `No crown reaches into the next row: canopy past the middle of the alley went to the tree of that row (${fmtArea(rb.given_to_that_rows_tree_m2)})${rb.left_out_m2 ? `, or was left out where no tree of that row stands near (${fmtArea(rb.left_out_m2)})` : ""}.`, ""]);
     }
     {
-      const nud = ds.straight_lines_nudged_half_a_metre_to_reach_a_crown, steps = ds.straight_lines_step_over_in_rows_planted_shifted;
+      const nud = ds.straight_lines_bent_to_reach_a_crown ?? ds.straight_lines_nudged_half_a_metre_to_reach_a_crown, steps = ds.straight_lines_step_over_in_rows_planted_shifted;
+      const bendMost = Number.isFinite(ds.straight_lines_bend_most_m) && ds.straight_lines_bend_most_m > 0 ? `${fmt1(ds.straight_lines_bend_most_m * FT_PER_M)} ft` : "half a metre";
       const shR = ds.rows_planted_shifted_lines_kept_straight || [];
       const rowList = (v) => (v.length > 1 ? `${v.slice(0, -1).join(", ")} and ${v[v.length - 1]}` : String(v[0]));
-      if (ds.line_style === "straight" && nud !== undefined) items.push([true, `Every diagonal is one straight line from field edge to field edge, through the planting places by the spacing (a small dot on the line in the middle of every row shows where the pecan should be; white = a pecan stands there)${nud ? `; ${fmtInt(nud)} times nudged by at most half a metre to reach a crown standing a little off its place` : ""}${steps ? `; it steps over to the place in ${fmtInt(steps)} row crossing${steps === 1 ? "" : "s"} where a row is planted shifted along` : ""}.${shR.length && !steps ? ` Row${shR.length === 1 ? "" : "s"} ${rowList(shR)} ${shR.length === 1 ? "was" : "were"} planted shifted along from the other rows: the lines run on straight through ${shR.length === 1 ? "it" : "them"} at the place where the pecan should be by the spacing, so the trees there stand beside their line (they keep its colour).` : ""} No line steps over or crosses another; in a block thinned before every tree keeps the colour of its planting place (Analyse: lines “bent” make such blocks alternate).`, ""]);
+      if (ds.line_style === "straight" && nud !== undefined) items.push([true, `Every diagonal is one straight line from field edge to field edge, through the planting places by the spacing (a small dot on the line in the middle of every row shows where the pecan should be; white = a pecan stands there)${nud ? `; ${fmtInt(nud)} times bent by at most ${bendMost} to reach a crown standing a little off its place` : ""}${steps ? `; it steps over to the place in ${fmtInt(steps)} row crossing${steps === 1 ? "" : "s"} where a row is planted shifted along` : ""}.${shR.length && !steps ? ` Row${shR.length === 1 ? "" : "s"} ${rowList(shR)} ${shR.length === 1 ? "was" : "were"} planted shifted along from the other rows: the lines run on straight through ${shR.length === 1 ? "it" : "them"} at the place where the pecan should be by the spacing, so the trees there stand beside their line (they keep its colour).` : ""} No line steps over or crosses another; in a block thinned before every tree keeps the colour of its planting place (Analyse: lines “bent” make such blocks alternate).`, ""]);
     }
     // what was left out as no pecan (engine checks against the planting grid
     // and the tree height)
@@ -1836,11 +1843,15 @@
       if (np.past_the_planted_rows) parts.push(`${fmtInt(np.past_the_planted_rows)} past the first or last planted row (woodline, hedge)`);
       if (np.low_in_alley) parts.push(`${fmtInt(np.low_in_alley)} low bush${np.low_in_alley === 1 ? "" : "es"} / weeds in the alleys`);
       if (np.small_alone_in_alley) parts.push(`${fmtInt(np.small_alone_in_alley)} small lone bush${np.small_alone_in_alley === 1 ? "" : "es"} in the alleys`);
+      if (np.crowns_standing_in_the_grass) parts.push(`${fmtInt(np.crowns_standing_in_the_grass)} crown${np.crowns_standing_in_the_grass === 1 ? "" : "s"} standing out in the grass off the row line (middle and top both in the alley, not over ${np.crowns_standing_in_the_grass === 1 ? "its" : "their"} dot)`);
+      if (np.alone_in_the_grass_alley) parts.push(`${fmtInt(np.alone_in_the_grass_alley)} piece${np.alone_in_the_grass_alley === 1 ? "" : "s"} of canopy alone in the grass alley${np.alone_in_the_grass_m2 ? ` (${fmtArea(np.alone_in_the_grass_m2)})` : ""}`);
       if (np.at_image_edge) parts.push(`${fmtInt(np.at_image_edge)} at the image edge off the rows`);
       if (parts.length) items.push([true, `Not counted as pecans (off the planting grid of the design spacing, or not standing up like a tree): ${parts.join("; ")}.`, ""]);
     }
     const shadow = s.segmentation && s.segmentation.cast_shadow;
     if (shadow && Number.isFinite(shadow.shadow_removed_m2)) items.push([true, `Cast shadow trimmed from crown edges: ${fmtArea(shadow.shadow_removed_m2)}.`, ""]);
+    const dg = ds.dark_ground_between_crowns_left_out;
+    if (dg && dg.removed_m2) items.push([true, `Shaded grass and ground between the crowns not counted as canopy: ${fmtArea(dg.removed_m2)}${Number.isFinite(dg.share_of_canopy) ? ` (${fmt1(100 * dg.share_of_canopy)} % of the first outline)` : ""}, told apart from the pecan leaves by brightness, fine leaf texture and colour${dg.learnt_from ? ", learnt from this image" : ""}.`, ""]);
     const gt = ds.grass_at_crown_edges;
     if (gt && gt.grass_removed_m2) items.push([true, `Grass at the crown edges not counted as canopy: ${fmtArea(gt.grass_removed_m2)} from ${fmtInt(gt.crowns)} crowns (ground low for its tree and lighter than the tree's own leaves, taken off from the outside in).`, ""]);
     $("checks-list").innerHTML = items.map(([ok, text, action]) =>

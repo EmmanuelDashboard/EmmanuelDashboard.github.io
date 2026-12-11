@@ -154,6 +154,40 @@
   const opening = (m, w, h, r) => dilate(erode(m, w, h, r), w, h, r);
   const closing = (m, w, h, r) => erode(dilate(m, w, h, r), w, h, r);
 
+  // 3 x 3 median (edges: the cell itself).
+  function median3(src, w, h) {
+    const out = Float32Array.from(src), v = new Float32Array(9);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      let k = 0;
+      for (let dy = -1; dy <= 1; dy++) { const o = (y + dy) * w + x; v[k++] = src[o - 1]; v[k++] = src[o]; v[k++] = src[o + 1]; }
+      // (insertion sort of 9 values)
+      for (let a = 1; a < 9; a++) { const t = v[a]; let b = a - 1; while (b >= 0 && v[b] > t) { v[b + 1] = v[b]; b--; } v[b + 1] = t; }
+      out[y * w + x] = v[4];
+    }
+    return out;
+  }
+
+  // Inverse and log-determinant of a symmetric positive-definite k x k matrix
+  // (Cholesky); null when it is not positive definite.
+  function invertSym(C, k) {
+    const L = new Float64Array(k * k);
+    for (let a = 0; a < k; a++) for (let b = 0; b <= a; b++) {
+      let s = C[a * k + b];
+      for (let j = 0; j < b; j++) s -= L[a * k + j] * L[b * k + j];
+      if (a === b) { if (!(s > 0)) return null; L[a * k + a] = Math.sqrt(s); } else L[a * k + b] = s / L[b * k + b];
+    }
+    let logdet = 0;
+    for (let a = 0; a < k; a++) logdet += 2 * Math.log(L[a * k + a]);
+    const inv = new Float64Array(k * k);
+    for (let c = 0; c < k; c++) {
+      const e = new Float64Array(k); e[c] = 1;
+      const z = new Float64Array(k);
+      for (let a = 0; a < k; a++) { let s = e[a]; for (let j = 0; j < a; j++) s -= L[a * k + j] * z[j]; z[a] = s / L[a * k + a]; }
+      for (let a = k - 1; a >= 0; a--) { let s = z[a]; for (let j = a + 1; j < k; j++) s -= L[j * k + a] * inv[j * k + c]; inv[a * k + c] = s / L[a * k + a]; }
+    }
+    return { inv, logdet };
+  }
+
   // 4-connected components. Returns { labels: Int32Array, count }.
   function label(mask, w, h) {
     const labels = new Int32Array(w * h);
@@ -527,7 +561,8 @@
       for (let i = 0; i < clean.length; i++) { const [ax, ay] = clean[i], [bx, by] = clean[(i + 1) % clean.length]; area += ax * by - bx * ay; }
       loops.push({ pts: clean, area: area / 2 });
     }
-    const outers = loops.filter((l) => l.area > 0);
+    // (the biggest piece first: labels and outlines start with the crown itself)
+    const outers = loops.filter((l) => l.area > 0).sort((p, q) => q.area - p.area);
     const holes = loops.filter((l) => l.area < 0);
     const polys = outers.map((o) => [o.pts]);
     for (const hole of holes) {
@@ -568,6 +603,24 @@
     }
     const out = points.filter((_, i) => keep[i]);
     return out.length >= 3 ? out : points;
+  }
+
+  // A crown outline as the eye sees it: the staircase of the pixel edges
+  // rounded off (Chaikin corner cutting, closed ring in and out). The area
+  // stays the crown's own pixel count; only the drawn line is smooth.
+  function smoothRing(ring, rounds) {
+    let pts = ring.slice(0, ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? -1 : ring.length);
+    if (pts.length < 4) return ring;
+    for (let k = 0; k < rounds; k++) {
+      const next = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        next.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]], [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
+      }
+      pts = next;
+    }
+    pts.push(pts[0]);
+    return pts;
   }
 
   // ------------------------------------------------------------------ grid
@@ -1462,9 +1515,14 @@
   }
 
   // Averages full-resolution rows onto the W x H grid. bands = [R, G, B] (+ A).
+  // Also the FINE TEXTURE of every cell: the spread (standard deviation) of
+  // the brightness over its full-resolution pixels, returned as rgba.fine.
+  // Leaves are a mosaic of lit leaves and dark gaps; grass, even in shade,
+  // is smooth (the grower: "look drone images deeply").
   function createGrid(width, height, W, H, { hasAlpha = false, nodata = null, bits = 8 } = {}) {
     const n = W * H;
     const sum = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
+    const sumYY = new Float64Array(n);
     const good = new Uint32Array(n), all = new Uint32Array(n);
     const colOf = new Int32Array(width);
     for (let c = 0; c < width; c++) colOf[c] = Math.min(W - 1, Math.floor(((c + 0.5) * W) / width));
@@ -1482,27 +1540,37 @@
             if (ok && !hasAlpha && nd !== null && R[s] === nd && G[s] === nd && B[s] === nd) ok = false;
             if (!ok) continue;
             good[i]++;
-            sum[0][i] += R[s]; sum[1][i] += G[s]; sum[2][i] += B[s];
+            const r = R[s], g = G[s], b = B[s], y = 0.299 * r + 0.587 * g + 0.114 * b;
+            sum[0][i] += r; sum[1][i] += g; sum[2][i] += b; sumYY[i] += y * y;
           }
         }
       },
       finish() {
         const rgba = new Uint8ClampedArray(n * 4);
         const mean = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
+        const fine = new Float32Array(n);
         for (let i = 0; i < n; i++) {
-          if (good[i]) for (let c = 0; c < 3; c++) mean[c][i] = sum[c][i] / good[i];
+          if (good[i]) {
+            for (let c = 0; c < 3; c++) mean[c][i] = sum[c][i] / good[i];
+            const my = 0.299 * mean[0][i] + 0.587 * mean[1][i] + 0.114 * mean[2][i];
+            fine[i] = Math.sqrt(Math.max(sumYY[i] / good[i] - my * my, 0));
+          }
           rgba[4 * i + 3] = good[i] * 2 > all[i] ? 255 : 0;
         }
         if (bits > 8) {  // 16-bit: stretch the 1st-99th percentiles to 0-255
+          let scale = 0;
           for (let c = 0; c < 3; c++) {
             const vals = [];
             for (let i = 0; i < n; i += 7) if (rgba[4 * i + 3]) vals.push(mean[c][i]);
             vals.sort((p, q) => p - q);
             const lo = vals[Math.floor(0.01 * (vals.length - 1))] || 0, hi = vals[Math.floor(0.99 * (vals.length - 1))] || 1;
             for (let i = 0; i < n; i++) mean[c][i] = ((mean[c][i] - lo) / Math.max(hi - lo, 1e-9)) * 255;
+            scale += 255 / Math.max(hi - lo, 1e-9) / 3;
           }
+          for (let i = 0; i < n; i++) fine[i] *= scale;
         }
         for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) rgba[4 * i + c] = Math.round(mean[c][i]);
+        rgba.fine = fine;
         return rgba;
       },
     };
@@ -1602,6 +1670,7 @@
     const skip = new Uint8Array(n);
     for (let i = 0; i < n; i++) skip[i] = ownExg[i] < 0.03 && F.Y[i] > thresholds.brightY && F.t050[i] < thresholds.tValley ? 1 : 0;
     let P = predictCanopy(model, valid, skip, n);
+    if (opts.debug) { opts.debug("seeds", seeds); opts.debug("P", P); }   // testing only
     P = gauss(P, w, h, 0.2 / pixel);
     let mask = new Uint8Array(n);
     for (let i = 0; i < n; i++) mask[i] = valid[i] && P[i] >= 0.5 ? 1 : 0;
@@ -1635,6 +1704,158 @@
       const trimmed = trimShadow(rgba, mask, valid, chm, w, h, pixel, thresholds.darkY);
       for (let i = 0; i < n; i++) trimmedAway[i] = mask[i] && !trimmed.mask[i] ? 1 : 0;
       mask = trimmed.mask; shadowRemoved = trimmed.removed_m2;
+    }
+
+    // Dark ground between the crowns (the grower, zoomed in: "the pecan is
+    // visible, why you make it wrong"). In a closed orchard the grass between
+    // the trees lies in their shade: dark, smooth green. The elevation model
+    // drapes over such a gap (it reads 3 to 5 m there), and in a dense block
+    // the colour step takes all of it for canopy, so the crowns came out far
+    // bigger than the leaves. The pecan canopy is the leaves one sees: bright
+    // leaf clumps with small dark gaps between them. Canopy darker than half
+    // the brightness of the sunlit leaves around it (90th percentile of the
+    // canopy within about 40 m) AND in a dark patch over 1.2 m across is
+    // ground, not leaves, and is left out; dark gaps inside a crown narrower
+    // than that stay, and so does the high part of every crown (over three
+    // quarters of the highest canopy within 3 m in the elevation model).
+    let darkGround = null;
+    if (opts.darkGapTrim !== false) {
+      const Yg = new Float32Array(n);
+      for (let i = 0; i < n; i++) Yg[i] = 0.299 * rgba[4 * i] + 0.587 * rgba[4 * i + 1] + 0.114 * rgba[4 * i + 2];
+      const B = Math.max(16, Math.round(40 / pixel)), bw = Math.ceil(w / B), bh = Math.ceil(h / B);
+      const allY = sample(Yg, 7, (i) => mask[i]);
+      const globalP90 = allY.length ? percentile(allY, 90) : 0;
+      const p90 = new Float32Array(bw * bh);
+      for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+        const vals = [];
+        for (let y = by * B; y < Math.min(h, (by + 1) * B); y += 2) for (let x = bx * B; x < Math.min(w, (bx + 1) * B); x += 2) { const i = y * w + x; if (mask[i]) vals.push(Yg[i]); }
+        p90[by * bw + bx] = vals.length >= 200 ? percentile(vals, 90) : globalP90;
+      }
+      // (block values blended between block centres)
+      const p90At = (x, y) => {
+        const fx = Math.min(bw - 1, Math.max(0, x / B - 0.5)), fy = Math.min(bh - 1, Math.max(0, y / B - 0.5));
+        const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(bw - 1, x0 + 1), y1 = Math.min(bh - 1, y0 + 1), ax = fx - x0, ay = fy - y0;
+        return (1 - ay) * ((1 - ax) * p90[y0 * bw + x0] + ax * p90[y0 * bw + x1]) + ay * ((1 - ax) * p90[y1 * bw + x0] + ax * p90[y1 * bw + x1]);
+      };
+      // Leaves: with the full-resolution image, canopy whose FINE TEXTURE
+      // (brightness spread within the cell over its mean) is that of leaves,
+      // the threshold learnt in this image between the smooth grass and the
+      // leaves (lowest point of the histogram between them, 0.08 to 0.25);
+      // without it, canopy at least 60 % as bright as the sunlit leaves
+      // around. The crown is where leaves lie close together: gaps under
+      // 1.2 m between them closed.
+      const fineIn = input.fine || (rgba && rgba.fine) || null;
+      const fine = fineIn && fineIn.length === n && opts.fineTexture !== false ? fineIn : null;
+      const leaf = new Uint8Array(n);
+      let leafRule = "brightness", cvCut = null;
+      // (learnt in this image: shaded ground well away from the canopy (dark,
+      // green, over 1.5 m from it) against the upper crowns (over 70 % of the
+      // highest canopy within 3 m in the elevation model); each described by
+      // its brightness, fine texture (3 x 3 median), greenness and
+      // yellowness; a cell is leaves where the crowns' description fits it
+      // better than the shaded ground's)
+      let learnt = null;
+      if (fine && chm && opts.leafModel !== false) {
+        const cvRaw = new Float32Array(n);
+        for (let i = 0; i < n; i++) cvRaw[i] = valid[i] ? fine[i] / (Yg[i] + 1) : 0;
+        const cvM = median3(cvRaw, w, h);
+        const feat = (i) => {
+          const R = rgba[4 * i], G = rgba[4 * i + 1], B = rgba[4 * i + 2], y = Yg[i];
+          return [Math.log1p(y), Math.log(cvM[i] + 0.01), (2 * G - R - B) / (R + G + B + 1), ((R + G) / 2 - B) / (y + 1)];
+        };
+        const away = edt(not(mask), w, h);
+        const darkYf = percentile(sample(Yg, 5, (i) => valid[i]), 30);
+        const T = Math.max(2, Math.round(3 / pixel)), tw = Math.ceil(w / T), th = Math.ceil(h / T);
+        const bmax = new Float32Array(tw * th);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, v = chm[i]; if (mask[i] && Number.isFinite(v)) { const k = ((y / T) | 0) * tw + ((x / T) | 0); if (v > bmax[k]) bmax[k] = v; } }
+        const top3 = (x, y) => { const bx = (x / T) | 0, by = (y / T) | 0; let m = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = bx + dx, Yb = by + dy; if (X >= 0 && Yb >= 0 && X < tw && Yb < th && bmax[Yb * tw + X] > m) m = bmax[Yb * tw + X]; } return m; };
+        const groundI = [], coreI = [];
+        for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+          const i = y * w + x;
+          if (!valid[i]) continue;
+          if (!mask[i]) {
+            const R = rgba[4 * i], G = rgba[4 * i + 1], B = rgba[4 * i + 2];
+            if (away[i] * pixel > 1.5 && Yg[i] < darkYf && (2 * G - R - B) / (R + G + B + 1) > 0.02) groundI.push(i);
+          } else if (Number.isFinite(chm[i])) {
+            const tp = top3(x, y);
+            if (tp > 3 && chm[i] >= 0.7 * tp) coreI.push(i);
+          }
+        }
+        const fitG = (list) => {
+          let L = list;
+          if (L.length > 20000) { const step = L.length / 20000; L = Array.from({ length: 20000 }, (_, k) => list[Math.floor(k * step)]); }
+          const k = 4, mu = new Float64Array(k), C = new Float64Array(k * k);
+          const rows = L.map(feat);
+          for (const r of rows) for (let a2 = 0; a2 < k; a2++) mu[a2] += r[a2] / rows.length;
+          for (const r of rows) for (let a2 = 0; a2 < k; a2++) for (let b2 = 0; b2 < k; b2++) C[a2 * k + b2] += (r[a2] - mu[a2]) * (r[b2] - mu[b2]) / rows.length;
+          for (let a2 = 0; a2 < k; a2++) C[a2 * k + a2] += 1e-4;
+          const inv = invertSym(C, k);
+          return inv && { mu, Ci: inv.inv, ld: inv.logdet };
+        };
+        if (groundI.length >= 500 && coreI.length >= 500) {
+          const mG = fitG(groundI), mL = fitG(coreI);
+          if (mG && mL) {
+            const llOf = (m, f) => { let q = 0; const d = f.map((v, a2) => v - m.mu[a2]); for (let a2 = 0; a2 < 4; a2++) for (let b2 = 0; b2 < 4; b2++) q += d[a2] * m.Ci[a2 * 4 + b2] * d[b2]; return -0.5 * (q + m.ld); };
+            for (let i = 0; i < n; i++) if (mask[i]) { const f = feat(i); if (llOf(mL, f) >= llOf(mG, f)) leaf[i] = 1; }
+            learnt = { shaded_ground_cells: groundI.length, crown_cells: coreI.length };
+            leafRule = "brightness_texture_colour_learnt";
+          }
+        }
+      }
+      if (learnt) {
+        // (leaves found by the learnt description)
+      } else if (fine) {
+        const cv = new Float32Array(n);
+        for (let i = 0; i < n; i++) cv[i] = valid[i] ? fine[i] / (Yg[i] + 1) : 0;
+        const cvS = gauss(cv, w, h, 0.3 / pixel);
+        cvCut = histogramValley(sample(cvS, 3, (i) => mask[i]), 0, 0.5);
+        if (cvCut === null || !(cvCut >= 0.08 && cvCut <= 0.25)) cvCut = 0.14;
+        if (opts.leafTexture) cvCut = opts.leafTexture;
+        for (let i = 0; i < n; i++) if (mask[i] && cvS[i] >= cvCut) leaf[i] = 1;
+        leafRule = "fine_texture";
+      } else {
+        const brightShare = opts.leafShare ?? 0.6;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (mask[i] && Yg[i] >= brightShare * p90At(x, y)) leaf[i] = 1; }
+      }
+      // (gaps between leaves closed: under 0.8 m with the learnt leaves,
+      // under 1.2 m otherwise; dark holes inside a crown under 6 m² filled)
+      let leafy = closing(leaf, w, h, (opts.darkGapWidth ?? (learnt ? 0.8 : 1.2)) / 2 / pixel);
+      if (!fine) leafy = dilate(leafy, w, h, 0.2 / pixel);
+      if (learnt) {
+        const filledL = fillSmallHoles(leafy, w, h, Math.round(6.0 / area));
+        for (let i = 0; i < n; i++) if (filledL[i] && mask[i]) leafy[i] = 1;
+      }
+      const wide = new Uint8Array(n);
+      for (let i = 0; i < n; i++) wide[i] = mask[i] && !leafy[i] ? 1 : 0;
+      // the highest canopy within 3 m (block maxima over 3 m, then 3 x 3 blocks)
+      let topNear = null;
+      if (chm) {
+        const T = Math.max(2, Math.round(3 / pixel)), tw = Math.ceil(w / T), th = Math.ceil(h / T);
+        const bmax = new Float32Array(tw * th);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, v = chm[i]; if (mask[i] && Number.isFinite(v)) { const k = ((y / T) | 0) * tw + ((x / T) | 0); if (v > bmax[k]) bmax[k] = v; } }
+        topNear = (x, y) => {
+          const bx = (x / T) | 0, by = (y / T) | 0;
+          let m = 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = bx + dx, Y = by + dy; if (X >= 0 && Y >= 0 && X < tw && Y < th && bmax[Y * tw + X] > m) m = bmax[Y * tw + X]; }
+          return m;
+        };
+      }
+      let removed = 0;
+      const out = Uint8Array.from(mask);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!wide[i]) continue;
+        if (topNear && Number.isFinite(chm[i]) && chm[i] >= 0.75 * topNear(x, y)) continue;
+        out[i] = 0;
+      }
+      let cleaned = opening(out, w, h, 0.2 / pixel);
+      const filled = fillSmallHoles(cleaned, w, h, Math.round(1.0 / area));
+      for (let i = 0; i < n; i++) if (filled[i] && out[i]) cleaned[i] = 1;
+      cleaned = dropSmall(cleaned, w, h, Math.round(2.0 / area));
+      for (let i = 0; i < n; i++) { if (!valid[i]) cleaned[i] = 0; if (mask[i] && !cleaned[i]) { removed++; trimmedAway[i] = 1; } }
+      mask = cleaned;
+      darkGround = { removed_m2: Math.round(removed * area), share_of_canopy: rgbCanopyM2 > 0 ? Math.round((1000 * removed * area) / rgbCanopyM2) / 1000 : 0, leaves_by: leafRule, leaf_texture_from: cvCut === null ? null : Math.round(cvCut * 1000) / 1000, learnt_from: learnt };
+      if (opts.debug) opts.debug("darkgap", wide);   // testing only
     }
 
     await step("Splitting the canopy into crowns …");
@@ -1933,8 +2154,43 @@
     // says where the tree stands: a crown whose middle lies nearer to an
     // EMPTY neighbouring place than to its own (its highest point leaned
     // over to one side) takes that place, so it gets that place's colour.
-    let replaced = 0;
+    let replaced = 0, replaceKeptOnOwnDot = 0;
     const vacated = new Set();
+    // (the dot of a planting place on the map, and the share of the ground
+    // within a small circle around it under the given crown)
+    const dotXY = (p, q) => {
+      let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+      for (let it = 0; it < 2; it++) { const uu = p + ph[0], vv = q + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+      return xy;
+    };
+    // (the diagonal of the lines drawn below: one row across and one place
+    // along - two for the "oblique" style - the one nearest to the hint;
+    // the points of the diagonal through place (p, q) are (p + m t, q + s t))
+    const [diagM, diagS] = (() => {
+      const angleE = (v) => ((Math.atan2(-v[1], v[0]) * 180) / Math.PI + 360) % 180;
+      const gapE = (deg) => { const g = Math.abs(deg - hint) % 180; return Math.min(g, 180 - g); };
+      const styleE = opts.diagonalStyle && opts.diagonalStyle !== "auto" ? opts.diagonalStyle : (thinnedClass ? thinnedClass.style : "true");
+      const mE = styleE === "oblique" ? 2 : 1;
+      return [mE, [[[mE * a[0] + b[0], mE * a[1] + b[1]], 1], [[mE * a[0] - b[0], mE * a[1] - b[1]], -1]].sort((p, q) => gapE(angleE(p[0])) - gapE(angleE(q[0])))[0][1]];
+    })();
+    const latXY = (u0, v0) => {
+      let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+      for (let it = 0; it < 2; it++) { const uu = u0 + ph[0], vv = v0 + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+      return xy;
+    };
+    const dotCover = (L, p, q) => {
+      const S = dotXY(p, q), rc = Math.max(1.5 * pixel, 0.12 * inRow), rp = Math.ceil(rc / pixel);
+      const c0 = Math.floor(S[0] / pixel), r0 = h - 1 - Math.floor(S[1] / pixel);
+      let tot = 0, cov = 0;
+      for (let dy = -rp; dy <= rp; dy++) for (let dx = -rp; dx <= rp; dx++) {
+        if ((dx * dx + dy * dy) * pixel * pixel > rc * rc) continue;
+        const yy = r0 + dy, xx = c0 + dx;
+        if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue;
+        tot++;
+        if (labels[yy * w + xx] === L) cov++;
+      }
+      return tot ? cov / tot : 0;
+    };
     if (latticeInfo && opts.replaceByCentre !== false) {
       const Ir = inv2(a, b);
       const sx = new Float64Array(count + 1), sy = new Float64Array(count + 1), sn = new Float64Array(count + 1);
@@ -1957,6 +2213,11 @@
         const clear = Math.abs(fu - pos[t][0]) >= 0.6 || (Math.abs(fu - pos[t][0]) > 0.5 && Math.round(fuT) === p);
         if (opts.debugReplace) opts.debugReplace({ x: cxm, y: cym, own: pos[t], fu, fuT, p, q, clear, taken: taken.has(p + "," + q) });   // testing only
         if (q !== pos[t][1] || Math.abs(p - pos[t][0]) !== 1 || !clear) continue;
+        // (a crown still over its own dot stays there: it covers two dots,
+        // so it is two trees - the canopy of the other dot is cut off for
+        // that dot's own tree by the spacing, below; the user: "each dot
+        // means a pecan canopy")
+        if (opts.dotSeeds !== false && phaseAt && dotCover(t + 1, pos[t][0], pos[t][1]) >= 0.5) { replaceKeptOnOwnDot++; continue; }
         moves.push({ t, p, q, err: Math.abs(fu - p) });
       }
       moves.sort((x, y) => x.err - y.err);
@@ -3838,6 +4099,358 @@
           why("cut", info);
         }
       }
+      // (2) By the spacing (the grower: "on a row it should be red, blue,
+      // red, blue; where the red diagonal passes through blue canopy there is
+      // a hidden red pecan: cut the blue, insert the red one, estimate its
+      // canopy and show it"). An EMPTY planting place whose ground is covered
+      // by the canopy of the trees beside it in the row holds a hidden tree:
+      // the neighbours' canopy inside the place's own share of the row - from
+      // halfway to the place before to halfway to the place after, and half a
+      // row to each side - is cut off straight at those halfway lines and
+      // becomes the crown of the place, in the colour of its own diagonal. A
+      // neighbour whose own treetop stands in that share keeps its crown (it
+      // is the tree there, a little off its place).
+      // The user (2026-12-11): "each dot means a pecan canopy, make a canopy
+      // for each dot". So EVERY planting place whose ground is under canopy
+      // gets its own crown - also a place a leaning crown was moved off
+      // (`vacated`), and also out of a crown made here or by the spacing
+      // before (an inferred or hidden crown): passes until nothing more is
+      // cut, so two empty places side by side under one big crown both get
+      // their tree.
+      if (opts.spacingCut !== false) {
+        hiddenSplit.cut_by_the_spacing = 0;
+        hiddenSplit.cut_where_a_leaning_crown_moved_off = 0;
+        hiddenSplit.cut_from_a_crown_found_by_the_spacing = 0;
+        const baseN = new Map(), lostS = new Map();
+        const posOfL = (L) => (L <= count ? pos[L - 1] : extra[L - count - 1].pos);
+        const topOfL = (L) => (L <= count ? pts[L - 1] : extra[L - count - 1].spot);
+        for (let pass = 0; pass < 4; pass++) {
+        const nL = count + extra.length;
+        const cntS = new Int32Array(nL + 2);
+        for (let i = 0; i < n; i++) { const l = labels[i]; if (l > 0 && l <= nL) cntS[l + 1]++; }
+        for (let l = 1; l <= nL + 1; l++) cntS[l] += cntS[l - 1];
+        const atS = new Int32Array(cntS[nL + 1]), fillS = cntS.slice();
+        for (let i = 0; i < n; i++) { const l = labels[i]; if (l > 0 && l <= nL) atS[fillS[l]++] = i; }
+        for (let L = 1; L <= nL; L++) if (!baseN.has(L)) baseN.set(L, cntS[L + 1] - cntS[L]);
+        const siteH = new Map();   // planting place -> the label of its crown
+        for (let t = 0; t < count; t++) if (pos[t] && alive[t]) siteH.set(siteOf(pos[t]), t + 1);
+        extra.forEach((e, k) => { if (!e.drop && e.pos) siteH.set(siteOf(e.pos), count + k + 1); });
+        const candS = new Map();
+        for (const L of siteH.values()) {
+          const [p, q] = posOfL(L);
+          for (const dir of [-1, 1]) {
+            const key = (p + dir) + "," + q;
+            if (!occH.has(key) && !siteH.has(key)) candS.set(key, [p + dir, q]);
+            else if (opts.debugSpacing && !siteH.has(key)) { const S0 = placeXYh(p + dir, q); opts.debugSpacing({ P: p + dir, q, x: S0[0], y: S0[1], why: "taken but no crown", pass }); }   // testing only
+          }
+        }
+        let cutNow = 0;
+        const movesS = [];
+        // (also every other empty dot of a row that lies under canopy: of a
+        // crown of the same row standing further away - a piece of it, or a
+        // crown over three dots - whose canopy there is cut off for the dot;
+        // or of a crown on no planting place, which is then the tree of the
+        // dot)
+        const farDonor = new Map(), diagHits = new Map();
+        const diagLenD = Math.hypot(diagM * a[0] + diagS * b[0], diagM * a[1] + diagS * b[1]);
+        if (opts.dotSeeds !== false) {
+          const spanS = new Map();
+          for (const L of siteH.values()) { const [p, q] = posOfL(L), r0 = spanS.get(q); spanS.set(q, r0 ? [Math.min(r0[0], p), Math.max(r0[1], p)] : [p, p]); }
+          const rcD = Math.max(1.5 * pixel, 0.12 * inRow), rpD = Math.ceil(rcD / pixel);
+          const ahD = [a[0] / inRow, a[1] / inRow];
+          for (const [q, [lo, hi]] of spanS) for (let p = lo + 1; p < hi; p++) {
+            const key = p + "," + q;
+            if (occH.has(key) || siteH.has(key)) continue;
+            const S = placeXYh(p, q), c0 = Math.floor(S[0] / pixel), r0 = h - 1 - Math.floor(S[1] / pixel);
+            const cntD = new Map();
+            let tot = 0;
+            for (let dy = -rpD; dy <= rpD; dy++) for (let dx = -rpD; dx <= rpD; dx++) {
+              if ((dx * dx + dy * dy) * pixel * pixel > rcD * rcD) continue;
+              const yy = r0 + dy, xx = c0 + dx;
+              if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue;
+              tot++;
+              const l = labels[yy * w + xx];
+              if (l > 0) cntD.set(l, (cntD.get(l) || 0) + 1);
+            }
+            let bestL = 0, bestK = 0;
+            for (const [l, k] of cntD) if (k > bestK) { bestK = k; bestL = l; }
+            if (!bestL || bestK < 0.5 * tot) {
+              // (the dot is bare, but its own diagonal runs through canopy of
+              // its row for over 2 m within the row's band - the grower:
+              // "where the red diagonal passes through blue canopy there is a
+              // hidden red pecan" - then that canopy is the pecan of the dot)
+              // (off by default: at a bare dot this made fake trees out of the
+              // edges of the neighbours' crowns)
+              if (opts.diagonalSeeds !== true) continue;
+              // (canopy on the line or within half a metre of it - a line may
+              // be nudged that far)
+              const nSmp = Math.max(8, Math.ceil(diagLenD / (0.5 * pixel)));
+              const dv = [diagM * a[0] + diagS * b[0], diagM * a[1] + diagS * b[1]];
+              const nv = [-dv[1] / diagLenD, dv[0] / diagLenD];
+              const hitsL = new Map(), hitPx = [];
+              let onLine = 0;
+              for (let k = 0; k <= nSmp; k++) {
+                const tt = -0.45 + (0.9 * k) / nSmp;
+                const xy = latXY(p + diagM * tt, q + diagS * tt);
+                let hit = false;
+                for (const o of [0, -0.25, 0.25, -0.5, 0.5]) {
+                  const xx = Math.floor((xy[0] + o * nv[0]) / pixel), yy = h - 1 - Math.floor((xy[1] + o * nv[1]) / pixel);
+                  if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                  const ii = yy * w + xx, l = labels[ii];
+                  if (!l || l > count + extra.length) continue;
+                  const pl = posOfL(l);
+                  if (!pl || pl[1] !== q || siteH.get(siteOf(pl)) !== l) continue;
+                  hitsL.set(l, (hitsL.get(l) || 0) + 1);
+                  hitPx.push(ii);
+                  hit = true;
+                }
+                if (hit) onLine++;
+              }
+              const lenOn = (onLine / (nSmp + 1)) * 0.9 * diagLenD;
+              if (lenOn < Math.max(2.0, 0.2 * rowSp)) continue;
+              if (!candS.has(key)) candS.set(key, [p, q]);
+              farDonor.set(key, [...hitsL.keys()]);
+              diagHits.set(key, hitPx);
+              continue;
+            }
+            if (bestL > count + extra.length) continue;
+            const pL = posOfL(bestL);
+            if (pL && pL[1] === q && siteH.get(siteOf(pL)) === bestL) { if (!candS.has(key)) candS.set(key, [p, q]); farDonor.set(key, [bestL]); continue; }
+            if (pL || bestL > count || !alive[bestL - 1] || !eligible[bestL - 1]) continue;
+            const tp = pts[bestL - 1], X = tp[0] - S[0], Y = tp[1] - S[1];
+            if (Math.abs(X * ahD[0] + Y * ahD[1]) <= inRow && Math.abs(-X * ahD[1] + Y * ahD[0]) <= 0.3 * rowSp) {
+              movesS.push({ L: bestL, P: p, q, key, offGrid: true });
+              if (opts.debugSpacing) opts.debugSpacing({ P: p, q, x: S[0], y: S[1], why: "a crown on no place is its tree", L: bestL });   // testing only
+            }
+          }
+        }
+        for (const [key, [P, q]] of candS) {
+          if (occH.has(key)) continue;
+          const Sn = placeXYh(P, q), Sm = placeXYh(P - 1, q), Sq = placeXYh(P + 1, q);
+          const dm = Math.hypot(Sn[0] - Sm[0], Sn[1] - Sm[1]), dq = Math.hypot(Sq[0] - Sn[0], Sq[1] - Sn[1]);
+          const whyS = opts.debugSpacing ? (r, x) => opts.debugSpacing({ P, q, x: Sn[0], y: Sn[1], why: r, ...(x || {}) }) : () => {};   // testing only
+          if (!(dm > 0.6 * inRow && dm < 1.4 * inRow && dq > 0.6 * inRow && dq < 1.4 * inRow)) { whyS("spacing", { dm, dq }); continue; }
+          const ah = [(Sq[0] - Sm[0]) / (dm + dq), (Sq[1] - Sm[1]) / (dm + dq)], bh = [-ah[1], ah[0]];
+          // (share of the ground within a small circle around a place that is
+          // under the canopy of the given crowns)
+          const rc = Math.max(1.5 * pixel, 0.12 * Math.min(dm, dq)), rp = Math.ceil(rc / pixel);
+          const coverAt = (S, Ls, excl) => {
+            const c0 = Math.floor(S[0] / pixel), r0 = h - 1 - Math.floor(S[1] / pixel);
+            let tot = 0, cov = 0;
+            for (let dy = -rp; dy <= rp; dy++) for (let dx = -rp; dx <= rp; dx++) {
+              if ((dx * dx + dy * dy) * pixel * pixel > rc * rc) continue;
+              const yy = r0 + dy, xx = c0 + dx;
+              if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue;
+              tot++;
+              const ii = yy * w + xx;
+              if (Ls.has(labels[ii]) && !(excl && excl.has(ii))) cov++;
+            }
+            return tot ? cov / tot : 0;
+          };
+          const donorL = new Set();
+          let moveHere = 0;
+          const donorCand = [];
+          for (const PP of [P - 1, P + 1]) { const L = siteH.get(PP + "," + q); if (L !== undefined) donorCand.push(L); }
+          for (const L of farDonor.get(key) || []) if (!donorCand.includes(L)) donorCand.push(L);
+          for (const L of donorCand) {
+            const PP = posOfL(L)[0];
+            // (its own top in this place's share: it is the tree of this
+            // place, a little off - unless its canopy also covers its own
+            // place: then it is TWO trees grown into one crown, and it is cut
+            // between the two places like the others)
+            const tp = topOfL(L), X = tp[0] - Sn[0], Y = tp[1] - Sn[1];
+            const sT = X * ah[0] + Y * ah[1], cT = X * bh[0] + Y * bh[1];
+            if (sT > -0.5 * dm && sT < 0.5 * dq && Math.abs(cT) <= 0.5 * rowSp && coverAt(placeXYh(PP, q), new Set([L])) < 0.5) {
+              // (its top and its canopy are on this dot, not on its own: it is
+              // the tree of this dot - it moves here, and its old dot gets
+              // its canopy cut from the trees beside it in the next pass)
+              if (opts.dotSeeds !== false && L <= count && coverAt(Sn, new Set([L])) >= 0.5) moveHere = L;
+              continue;
+            }
+            donorL.add(L);
+          }
+          if (moveHere) { movesS.push({ L: moveHere, P, q, key }); whyS("its tree moves here", { L: moveHere }); continue; }
+          if (!donorL.size) { whyS("no neighbour"); continue; }
+          // the ground of the place itself under the neighbours' canopy
+          const covP = coverAt(Sn, donorL);
+          if (covP < 0.5 && !diagHits.has(key)) { whyS("not covered", { cov: covP }); continue; }
+          // the neighbours' canopy in the place's share of the row, cut at
+          // the halfway lines - along the low valley between the crowns
+          // within a fifth of a step of each halfway line, as real crown
+          // edges run, smoothed across the row: not a ruler-straight line
+          const mgS = 0.2 * Math.min(dm, dq), bsz = Math.max(pixel, 0.2);
+          const band = new Map();
+          for (const L of donorL) for (let k = cntS[L]; k < cntS[L + 1]; k++) {
+            const i = atS[k];
+            if (labels[i] !== L) continue;
+            const sc2 = sc(i, Sn, ah, bh);
+            if (sc2[0] <= -0.5 * dm - mgS || sc2[0] >= 0.5 * dq + mgS || Math.abs(sc2[1]) > 0.5 * rowSp) continue;
+            band.set(i, sc2);
+          }
+          const cutLine = (s0) => {
+            const acc = new Map();
+            let lo = Infinity, hi = -Infinity;
+            for (const [i, [s, c]] of band) {
+              if (Math.abs(s - s0) > mgS) continue;
+              const cb = Math.round(c / bsz), sb = Math.round((s - s0) / bsz);
+              let m = acc.get(cb);
+              if (!m) acc.set(cb, (m = new Map()));
+              const e = m.get(sb);
+              if (e) { e[0] += score[i]; e[1]++; } else m.set(sb, [score[i], 1]);
+              if (score[i] < lo) lo = score[i];
+              if (score[i] > hi) hi = score[i];
+            }
+            const tie = 0.01 * Math.max(1e-6, hi - lo), raw = new Map();
+            for (const [cb, m] of acc) {
+              let bsb = 0, bv = Infinity;
+              for (const [sb, [sum, k]] of m) { const v = sum / k + tie * Math.abs(sb); if (v < bv) { bv = v; bsb = sb; } }
+              raw.set(cb, s0 + bsb * bsz);
+            }
+            const sm2 = new Map();
+            for (const cb of raw.keys()) {
+              const win = [];
+              for (let d2 = -3; d2 <= 3; d2++) if (raw.has(cb + d2)) win.push(raw.get(cb + d2));
+              win.sort((x, y) => x - y);
+              sm2.set(cb, win[win.length >> 1]);
+            }
+            return (c) => { const v = sm2.get(Math.round(c / bsz)); return v === undefined ? s0 : v; };
+          };
+          const cellS = new Set();
+          let start = -1, bd = Infinity;
+          if (diagHits.has(key)) {
+            // (a bare dot found by its diagonal: the neighbours' canopy on its
+            // own diagonal strip in its row - between the midlines to the
+            // diagonals beside it; the borders follow the valleys later)
+            const IrD = inv2(a, b), phN = phaseAt(Sn[0], Sn[1]);
+            for (const L of donorL) for (let k = cntS[L]; k < cntS[L + 1]; k++) {
+              const i = atS[k];
+              if (labels[i] !== L) continue;
+              const xm = (i % w + 0.5) * pixel, ym = (h - ((i / w) | 0) - 0.5) * pixel;
+              const fu = IrD[0][0] * xm + IrD[0][1] * ym - phN[0], fv = IrD[1][0] * xm + IrD[1][1] * ym - phN[1];
+              if (Math.abs(fv - q) > 0.5 || Math.abs(fu - diagM * diagS * (fv - q) - P) >= 0.5) continue;
+              cellS.add(i);
+            }
+          } else {
+            const lowCut = opts.valleyCut === false ? () => -0.5 * dm : cutLine(-0.5 * dm);
+            const highCut = opts.valleyCut === false ? () => 0.5 * dq : cutLine(0.5 * dq);
+            for (const [i, [s, c]] of band) {
+              if (s <= lowCut(c) || s >= highCut(c)) continue;
+              cellS.add(i);
+              const dd = s * s + c * c;
+              if (dd < bd) { bd = dd; start = i; }
+            }
+          }
+          // (a bare dot whose diagonal runs through canopy: the pieces of
+          // canopy in its share that its diagonal crosses)
+          const seedsS = diagHits.has(key) ? diagHits.get(key).filter((i) => cellS.has(i)) : (start >= 0 ? [start] : []);
+          if (!seedsS.length) { whyS("nothing"); continue; }
+          const part = new Set(seedsS), stS = seedsS.slice();
+          while (stS.length) {
+            const u = stS.pop(), ux = u % w;
+            for (const v of [ux > 0 ? u - 1 : -1, ux < w - 1 ? u + 1 : -1, u - w, u + w]) if (v >= 0 && v < n && cellS.has(v) && !part.has(v)) { part.add(v); stS.push(v); }
+          }
+          const A = part.size * area;
+          if (A < 1.0) { whyS("small", { A }); continue; }
+          let leaf = 0;
+          const fromL = new Map();
+          for (const u of part) { if (small && small[u]) leaf++; fromL.set(labels[u], (fromL.get(labels[u]) || 0) + 1); }
+          if (small && leaf < 0.5 * part.size) { whyS("leaves", { A, leaf: leaf / part.size }); continue; }
+          // (a neighbour keeps at least 40 % of its crown)
+          // (a neighbour keeps at least a quarter of its crown - one crown
+          // over three dots gives a third to each - and keeps the canopy over
+          // its own dot)
+          if ([...fromL].some(([L, k]) => (lostS.get(L) || 0) + k > (opts.dotSeeds === false ? 0.6 : 0.75) * baseN.get(L))) { whyS("neighbour too small", { A, from: [...fromL].map(([L, k]) => [L, k, lostS.get(L) || 0, baseN.get(L)]) }); continue; }
+          if (opts.dotSeeds !== false && [...fromL.keys()].some((L) => {
+            const pL = posOfL(L);
+            if (!pL) return false;
+            const SL = placeXYh(pL[0], pL[1]), LS = new Set([L]);
+            return coverAt(SL, LS) >= 0.5 && coverAt(SL, LS, part) < 0.5;
+          })) { whyS("would take the neighbour's own dot", { A }); continue; }
+          for (const [L, k] of fromL) {
+            lostS.set(L, (lostS.get(L) || 0) + k);
+            if (L > count) extra[L - count - 1].size = Math.max(1, extra[L - count - 1].size - k);
+          }
+          if (vacated.has(key)) hiddenSplit.cut_where_a_leaning_crown_moved_off++;
+          if (diagHits.has(key)) hiddenSplit.bare_dot_whose_diagonal_runs_through_canopy = (hiddenSplit.bare_dot_whose_diagonal_runs_through_canopy || 0) + 1;
+          if ([...fromL.keys()].some((L) => L > count)) hiddenSplit.cut_from_a_crown_found_by_the_spacing++;
+          const id = count + extra.length + 1;
+          for (const u of part) labels[u] = id;
+          // (a bit of a neighbour left cut off from the rest of it by the cut
+          // goes with the new crown it touches: no crown in two pieces)
+          for (const L of fromL.keys()) {
+            const rest = [];
+            for (const i of band.keys()) if (labels[i] === L) rest.push(i);
+            if (!rest.length) continue;
+            const restS = new Set(rest), seen = new Set(), st2 = [];
+            const nb4 = (i) => { const x = i % w; return [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]; };
+            for (const i of rest) if (nb4(i).some((j) => j >= 0 && j < n && labels[j] === L && !band.has(j))) { seen.add(i); st2.push(i); }
+            while (st2.length) { const u = st2.pop(); for (const v of nb4(u)) if (v >= 0 && v < n && restS.has(v) && !seen.has(v)) { seen.add(v); st2.push(v); } }
+            for (const i0 of rest) {
+              if (seen.has(i0)) continue;
+              const comp = [i0], st3 = [i0];
+              seen.add(i0);
+              let touches = false;
+              while (st3.length) {
+                const u = st3.pop();
+                for (const v of nb4(u)) {
+                  if (v < 0 || v >= n) continue;
+                  if (labels[v] === id) touches = true;
+                  if (restS.has(v) && !seen.has(v)) { seen.add(v); comp.push(v); st3.push(v); }
+                }
+              }
+              if (touches) for (const u of comp) { labels[u] = id; part.add(u); }
+            }
+          }
+          // (a neighbour whose top went with the cut gets its top back on the
+          // highest canopy it keeps)
+          for (const L of fromL.keys()) {
+            if (L > count) continue;   // (a crown found by the spacing keeps its place as its mark)
+            const t = L - 1, ti = (h - 1 - Math.floor(pts[t][1] / pixel)) * w + Math.floor(pts[t][0] / pixel);
+            if (ti >= 0 && ti < n && labels[ti] === L) continue;
+            let bi = -1;
+            for (let k = cntS[L]; k < cntS[L + 1]; k++) { const i = atS[k]; if (labels[i] === L && (bi < 0 || score[i] > score[bi])) bi = i; }
+            if (bi >= 0) { const xy = [(bi % w + 0.5) * pixel, (h - ((bi / w) | 0) - 0.5) * pixel]; pts[t] = xy; knots[t] = xy; }
+          }
+          // (young: small, and - with the elevation model - clearly lower
+          // than the trees it was cut from; a hidden tree as tall as its
+          // neighbours is a grown tree)
+          let yg = A < 0.5 * medA;
+          if (yg && chm) {
+            const hp = [];
+            for (const u of part) { const v = chm[u]; if (Number.isFinite(v)) hp.push(v); }
+            let donorTop = 0;
+            for (const L of fromL.keys()) for (let k = cntS[L]; k < cntS[L + 1]; k++) { const v = chm[atS[k]]; if (labels[atS[k]] === L && Number.isFinite(v) && v > donorTop) donorTop = v; }
+            if (hp.length && donorTop > 0 && percentile(hp, 95) >= 0.7 * donorTop) yg = false;
+          }
+          extra.push(yg ? { pos: [P, q], spot: Sn, size: part.size, young: true, standing: true, hidden: true } : { pos: [P, q], spot: Sn, size: part.size, hidden: true });
+          occH.add(key);
+          cutNow++;
+          hiddenSplit.hidden_trees_cut_out++;
+          hiddenSplit.cut_by_the_spacing++;
+          whyS("cut", { A, pass });
+          if (yg) hiddenSplit.of_them_young++;
+          hiddenSplit.canopy_m2 += A;
+        }
+        for (const m of movesS) {
+          const t = m.L - 1;
+          if (occH.has(m.key) || (!pos[t]) !== !!m.offGrid) continue;
+          if (pos[t]) occH.delete(siteOf(pos[t]));
+          pos[t] = [m.P, m.q];
+          occH.add(m.key);
+          if (m.offGrid) hiddenSplit.crowns_on_no_place_given_the_dot_they_cover = (hiddenSplit.crowns_on_no_place_given_the_dot_they_cover || 0) + 1;
+          else hiddenSplit.crowns_moved_onto_the_dot_of_their_top = (hiddenSplit.crowns_moved_onto_the_dot_of_their_top || 0) + 1;
+          cutNow++;
+        }
+        if (!cutNow) break;
+        }
+      }
+    }
+    if (opts.debugSites) {   // testing only: who holds the given places now
+      const keys = new Set(opts.debugSites.keys || []), cnt = new Map();
+      for (let i = 0; i < n; i++) if (labels[i]) cnt.set(labels[i], (cnt.get(labels[i]) || 0) + 1);
+      const nearPt = (p) => (opts.debugSites.near || []).some(([x, y]) => Math.hypot(p[0] - x, p[1] - y) < 8);
+      for (let t = 0; t < count; t++) if ((pos[t] && keys.has(siteOf(pos[t]))) || (alive[t] && nearPt(pts[t]))) opts.debugSites.rec({ stage: "after hidden/spacing", L: t + 1, pos: pos[t], alive: alive[t], px: cnt.get(t + 1) || 0, top: pts[t] });
+      extra.forEach((e, k) => { if (e.pos && keys.has(siteOf(e.pos))) opts.debugSites.rec({ stage: "after hidden/spacing", L: count + k + 1, pos: e.pos, extra: { young: !!e.young, hidden: !!e.hidden, drop: !!e.drop }, px: cnt.get(count + k + 1) || 0, top: e.spot }); });
     }
     const total = count + extra.length;
     extra.forEach((e, k) => {
@@ -4023,6 +4636,356 @@
       grassTrim = { crowns: crownsCut, grass_removed_m2: cutPx * area };
     }
 
+    // A crown stays in its own row (the grower: "look spacing and row by
+    // row, the pecan from one row should not be crossed to another row").
+    // The middle of the alley is the border between two rows: canopy of a
+    // crown lying past it, in the band of the next row, is that row's: it
+    // goes to the tree of that row whose planting place is nearest (within
+    // 1.5 steps along the row); with no tree of that row near, it is left out.
+    let rowBand = null;
+    if (latticeInfo && phaseAt && opts.rowBands !== false) {
+      const Ib = inv2(a, b);
+      const placeL = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) placeL.set(pos[t][0] + "," + pos[t][1], t + 1);
+      // (the local phase of the grid changes slowly: one value per 3 m block)
+      const blk = Math.max(4, Math.round(3 / pixel)), bwB = Math.ceil(w / blk), phB = new Map();
+      let movedPx = 0, outPx = 0;
+      const touchedL = new Set();
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x, l = labels[i];
+        if (!l || l > total) continue;
+        const t = l - 1;
+        if (!pos[t] || !aliveAll[t]) continue;
+        const kB = ((y / blk) | 0) * bwB + ((x / blk) | 0);
+        const pxm = (x + 0.5) * pixel, pym = (h - y - 0.5) * pixel;
+        let ph = phB.get(kB);
+        if (!ph) { ph = phaseAt(pxm, pym); phB.set(kB, ph); }
+        const fv = Ib[1][0] * pxm + Ib[1][1] * pym - ph[1], q = Math.round(fv);
+        if (q === pos[t][1]) continue;
+        const fu = Ib[0][0] * pxm + Ib[0][1] * pym - ph[0], p0 = Math.round(fu);
+        let best = 0, bd = Infinity;
+        for (let dp = -2; dp <= 2; dp++) {
+          const L = placeL.get((p0 + dp) + "," + q);
+          if (!L) continue;
+          const d = Math.abs(fu - (p0 + dp));
+          if (d <= 1.5 && d < bd) { bd = d; best = L; }
+        }
+        touchedL.add(l);
+        if (best) { labels[i] = best; movedPx++; }
+        else { labels[i] = 0; mask[i] = 0; outPx++; }
+      }
+      rowBand = { crowns_reaching_into_the_next_row: touchedL.size, given_to_that_rows_tree_m2: Math.round(movedPx * area), left_out_m2: Math.round(outPx * area) };
+    }
+
+    // A crown is crossed by no diagonal but its own (the grower: "the canopy
+    // they pass through 3 diagonals, that means 3 canopies there"; "an EVEN
+    // line never crosses ODD canopy"). Along a row the border between two
+    // neighbouring trees runs midway between their two diagonals (parallel
+    // to them), along the low valley between the crowns within a fifth of a
+    // step of that midline: canopy of a crown lying past it, on the
+    // neighbour's diagonal, is the neighbour's. A crown keeps at least a
+    // quarter of its canopy and the canopy over its own dot; only canopy
+    // touching the neighbour's crown goes over (no crown in two pieces).
+    let diagCells = null;
+    if (latticeInfo && phaseAt && opts.diagonalCells !== false) {
+      const mE = diagM, sE = diagS;
+      const Id = inv2(a, b), rowSpD = Math.abs(a[0] * b[1] - a[1] * b[0]) / inRow;
+      const placeD = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) placeD.set(pos[t][0] + "," + pos[t][1], t + 1);
+      const blk = Math.max(4, Math.round(3 / pixel)), bwD = Math.ceil(w / blk), phD = new Map();
+      const sizeD = new Int32Array(total + 1), pairs = new Map();
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x, l = labels[i];
+        if (!l || l > total) continue;
+        sizeD[l]++;
+        const t = l - 1;
+        if (!pos[t] || !aliveAll[t]) continue;
+        const kB = ((y / blk) | 0) * bwD + ((x / blk) | 0);
+        const pxm = (x + 0.5) * pixel, pym = (h - y - 0.5) * pixel;
+        let ph = phD.get(kB);
+        if (!ph) { ph = phaseAt(pxm, pym); phD.set(kB, ph); }
+        const fu = Id[0][0] * pxm + Id[0][1] * pym - ph[0], fv = Id[1][0] * pxm + Id[1][1] * pym - ph[1];
+        const [P, q] = pos[t];
+        // (where along its row the diagonal through this point meets the row line)
+        const off = fu - mE * sE * (fv - q) - P;
+        if (Math.abs(off) < 0.3 || Math.abs(off) > 1.5) continue;
+        const nb = off > 0 ? P + 1 : P - 1;
+        if (!placeD.has(nb + "," + q)) continue;
+        const lo = Math.min(P, nb), key = lo + "," + q;
+        let pr = pairs.get(key);
+        if (!pr) { pr = { lo, q, Llo: placeD.get(lo + "," + q), Lhi: placeD.get((lo + 1) + "," + q), px: [], s: [], c: [] }; pairs.set(key, pr); }
+        pr.px.push(i);
+        pr.s.push((P + off - (lo + 0.5)) * inRow);   // metres past the midline toward the higher place
+        pr.c.push((fv - q) * rowSpD);
+      }
+      const mgD = 0.2 * inRow, bszD = Math.max(pixel, 0.2);
+      const lostD = new Int32Array(total + 1), retop = new Set();
+      const rcD = Math.max(1.5 * pixel, 0.12 * inRow), rpD = Math.ceil(rcD / pixel);
+      const dotCoverEx = (L, p, q, excl) => {
+        const S = dotXY(p, q), c0 = Math.floor(S[0] / pixel), r0 = h - 1 - Math.floor(S[1] / pixel);
+        let tot = 0, cov = 0;
+        for (let dy = -rpD; dy <= rpD; dy++) for (let dx = -rpD; dx <= rpD; dx++) {
+          if ((dx * dx + dy * dy) * pixel * pixel > rcD * rcD) continue;
+          const yy = r0 + dy, xx = c0 + dx;
+          if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue;
+          tot++;
+          const ii = yy * w + xx;
+          if (labels[ii] === L && !(excl && excl.has(ii))) cov++;
+        }
+        return tot ? cov / tot : 0;
+      };
+      let pairsMoved = 0, movedD = 0, keptBack = 0;
+      for (const pr of pairs.values()) {
+        // the valley: in each strip across the row, the place within a fifth
+        // of a step of the midline where the canopy is lowest; smoothed
+        const acc = new Map();
+        let lo = Infinity, hi = -Infinity;
+        for (let k = 0; k < pr.px.length; k++) {
+          const s = pr.s[k];
+          if (Math.abs(s) > mgD) continue;
+          const v = score[pr.px[k]], cb = Math.round(pr.c[k] / bszD), sb = Math.round(s / bszD);
+          let m = acc.get(cb);
+          if (!m) acc.set(cb, (m = new Map()));
+          const e = m.get(sb);
+          if (e) { e[0] += v; e[1]++; } else m.set(sb, [v, 1]);
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+        const tie = 0.01 * Math.max(1e-6, hi - lo), raw = new Map();
+        for (const [cb, m] of acc) {
+          let bsb = 0, bv = Infinity;
+          for (const [sb, [sum, k]] of m) { const v = sum / k + tie * Math.abs(sb); if (v < bv) { bv = v; bsb = sb; } }
+          raw.set(cb, bsb * bszD);
+        }
+        const bnd = new Map();
+        for (const cb of raw.keys()) {
+          const win = [];
+          for (let d2 = -3; d2 <= 3; d2++) if (raw.has(cb + d2)) win.push(raw.get(cb + d2));
+          win.sort((x, y) => x - y);
+          bnd.set(cb, win[win.length >> 1]);
+        }
+        const border = (c) => { const v = bnd.get(Math.round(c / bszD)); return v === undefined ? 0 : v; };
+        const toHi = [], toLo = [];
+        for (let k = 0; k < pr.px.length; k++) {
+          const L = labels[pr.px[k]], bb = border(pr.c[k]);
+          if (L === pr.Llo && pr.s[k] > bb) toHi.push(pr.px[k]);
+          else if (L === pr.Lhi && pr.s[k] < bb) toLo.push(pr.px[k]);
+        }
+        let moved = false;
+        for (const [list, X, Y] of [[toHi, pr.Llo, pr.Lhi], [toLo, pr.Lhi, pr.Llo]]) {
+          if (!list.length) continue;
+          // (only the canopy touching the neighbour's crown goes over)
+          const S = new Set(list), seen = new Set(), take = [];
+          for (const i0 of list) {
+            if (seen.has(i0)) continue;
+            const comp = [i0], st = [i0];
+            seen.add(i0);
+            let touches = false;
+            while (st.length) {
+              const u = st.pop(), ux = u % w;
+              for (const v of [ux > 0 ? u - 1 : -1, ux < w - 1 ? u + 1 : -1, u - w, u + w]) {
+                if (v < 0 || v >= n) continue;
+                if (labels[v] === Y && !S.has(v)) touches = true;
+                if (S.has(v) && !seen.has(v)) { seen.add(v); comp.push(v); st.push(v); }
+              }
+            }
+            if (touches) for (const u of comp) take.push(u);
+          }
+          if (take.length * area < 0.3) continue;
+          const tk = new Set(take), pX = pos[X - 1];
+          if (lostD[X] + take.length > 0.75 * sizeD[X] || (dotCoverEx(X, pX[0], pX[1]) >= 0.5 && dotCoverEx(X, pX[0], pX[1], tk) < 0.5)) { keptBack++; continue; }
+          for (const u of take) labels[u] = Y;
+          lostD[X] += take.length;
+          movedD += take.length;
+          moved = true;
+          if (X <= count) retop.add(X);
+        }
+        if (moved) pairsMoved++;
+      }
+      // (canopy two or more diagonals away from its own tree - one crown over
+      // three dots - goes to the tree of the diagonal it lies on, where it
+      // touches that tree)
+      let farMoved = 0;
+      {
+        const far = new Map();
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const i = y * w + x, l = labels[i];
+          if (!l || l > total) continue;
+          const t = l - 1;
+          if (!pos[t] || !aliveAll[t]) continue;
+          const kB = ((y / blk) | 0) * bwD + ((x / blk) | 0);
+          const pxm = (x + 0.5) * pixel, pym = (h - y - 0.5) * pixel;
+          let ph = phD.get(kB);
+          if (!ph) { ph = phaseAt(pxm, pym); phD.set(kB, ph); }
+          const fu = Id[0][0] * pxm + Id[0][1] * pym - ph[0], fv = Id[1][0] * pxm + Id[1][1] * pym - ph[1];
+          const [P, q] = pos[t], k = Math.round(fu - mE * sE * (fv - q) - P);
+          if (Math.abs(k) < 2) continue;
+          const Y = placeD.get((P + k) + "," + q);
+          if (!Y || Y === l) continue;
+          const key = l + ">" + Y;
+          if (!far.has(key)) far.set(key, [l, Y, []]);
+          far.get(key)[2].push(i);
+        }
+        for (const [X, Y, list] of far.values()) {
+          const S = new Set(list), seen = new Set(), take = [];
+          for (const i0 of list) {
+            if (seen.has(i0)) continue;
+            const comp = [i0], st = [i0];
+            seen.add(i0);
+            let touches = false;
+            while (st.length) {
+              const u = st.pop(), ux = u % w;
+              for (const v of [ux > 0 ? u - 1 : -1, ux < w - 1 ? u + 1 : -1, u - w, u + w]) {
+                if (v < 0 || v >= n) continue;
+                if (labels[v] === Y && !S.has(v)) touches = true;
+                if (S.has(v) && !seen.has(v)) { seen.add(v); comp.push(v); st.push(v); }
+              }
+            }
+            if (touches) for (const u of comp) take.push(u);
+          }
+          if (!take.length) continue;
+          const tk = new Set(take), pX = pos[X - 1];
+          if (lostD[X] + take.length > 0.75 * sizeD[X] || (dotCoverEx(X, pX[0], pX[1]) >= 0.5 && dotCoverEx(X, pX[0], pX[1], tk) < 0.5)) { keptBack++; continue; }
+          for (const u of take) labels[u] = Y;
+          lostD[X] += take.length;
+          movedD += take.length;
+          farMoved += take.length;
+          if (X <= count) retop.add(X);
+        }
+      }
+      // (a piece of a crown lying apart from it, off its own diagonal strip -
+      // its line does not pass through it - is canopy of the tree it grows
+      // from: it goes to the crown of its row it touches most)
+      let piecesMoved = 0;
+      if (opts.detachedToTouching !== false) {
+        const compD = new Int32Array(n).fill(-1), qD = new Int32Array(n);
+        const cSize = [], cL = [], bigD = new Map(), cFirst = [];
+        for (let i0 = 0; i0 < n; i0++) {
+          const L = labels[i0];
+          if (!L || L > total || compD[i0] >= 0) continue;
+          const k = cSize.length;
+          let qh = 0, qt = 0;
+          qD[qt++] = i0; compD[i0] = k;
+          while (qh < qt) {
+            const u = qD[qh++], x = u % w;
+            if (x > 0 && labels[u - 1] === L && compD[u - 1] < 0) { compD[u - 1] = k; qD[qt++] = u - 1; }
+            if (x < w - 1 && labels[u + 1] === L && compD[u + 1] < 0) { compD[u + 1] = k; qD[qt++] = u + 1; }
+            if (u >= w && labels[u - w] === L && compD[u - w] < 0) { compD[u - w] = k; qD[qt++] = u - w; }
+            if (u + w < n && labels[u + w] === L && compD[u + w] < 0) { compD[u + w] = k; qD[qt++] = u + w; }
+          }
+          cSize.push(qt); cL.push(L); cFirst.push(i0);
+          const bb = bigD.get(L);
+          if (bb === undefined || cSize[bb] < qt) bigD.set(L, k);
+        }
+        const pieceK = [];
+        for (let k = 0; k < cSize.length; k++) if (bigD.get(cL[k]) !== k && pos[cL[k] - 1] && aliveAll[cL[k] - 1]) pieceK.push(k);
+        if (pieceK.length) {
+          const want = new Set(pieceK), pxK = new Map();
+          for (let i = 0; i < n; i++) { const k = compD[i]; if (k >= 0 && want.has(k)) { if (!pxK.has(k)) pxK.set(k, []); pxK.get(k).push(i); } }
+          for (const k of pieceK) {
+            const X = cL[k], [P, q] = pos[X - 1], list = pxK.get(k) || [];
+            // (on its own strip: it stays)
+            let onOwn = 0;
+            for (const i of list) {
+              const x = i % w, y = (i / w) | 0, kB = ((y / blk) | 0) * bwD + ((x / blk) | 0);
+              const pxm = (x + 0.5) * pixel, pym = (h - y - 0.5) * pixel;
+              let ph = phD.get(kB);
+              if (!ph) { ph = phaseAt(pxm, pym); phD.set(kB, ph); }
+              const fu = Id[0][0] * pxm + Id[0][1] * pym - ph[0], fv = Id[1][0] * pxm + Id[1][1] * pym - ph[1];
+              if (Math.abs(fu - mE * sE * (fv - q) - P) < 0.5) onOwn++;
+            }
+            if (onOwn >= 0.5 * list.length) continue;
+            const touch = new Map();
+            for (const u of list) {
+              const x = u % w;
+              for (const v of [x > 0 ? u - 1 : -1, x < w - 1 ? u + 1 : -1, u - w, u + w]) {
+                if (v < 0 || v >= n) continue;
+                const l2 = labels[v];
+                if (!l2 || l2 === X || l2 > total || !pos[l2 - 1] || pos[l2 - 1][1] !== q) continue;
+                touch.set(l2, (touch.get(l2) || 0) + 1);
+              }
+            }
+            let to = 0, tb = 0;
+            for (const [l2, c2] of touch) if (c2 > tb) { tb = c2; to = l2; }
+            if (!to) continue;
+            for (const u of list) labels[u] = to;
+            piecesMoved++;
+            movedD += list.length;
+            if (X <= count) retop.add(X);
+          }
+        }
+      }
+      // (a tree whose top went over gets its top back on the highest canopy it keeps)
+      if (retop.size) {
+        const need = [], bestI = new Map();
+        for (const L of retop) { const t = L - 1, ti = (h - 1 - Math.floor(pts[t][1] / pixel)) * w + Math.floor(pts[t][0] / pixel); if (!(ti >= 0 && ti < n && labels[ti] === L)) need.push(L); }
+        if (need.length) {
+          const needS = new Set(need);
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (needS.has(l)) { const bi = bestI.get(l); if (bi === undefined || score[i] > score[bi]) bestI.set(l, i); } }
+          for (const [L, bi] of bestI) { const xy = [(bi % w + 0.5) * pixel, (h - ((bi / w) | 0) - 0.5) * pixel]; pts[L - 1] = xy; knots[L - 1] = xy; }
+        }
+      }
+      diagCells = { neighbour_borders_moved: pairsMoved, canopy_given_to_the_tree_of_its_diagonal_m2: Math.round(movedD * area), of_it_two_or_more_diagonals_away_m2: Math.round(farMoved * area), pieces_apart_off_their_diagonal_given_to_the_tree_they_touch: piecesMoved, left_where_a_crown_would_lose_too_much: keptBack };
+    }
+
+    // A crown is one piece (the grower: "the segmentation looks terrible").
+    // A small bit of a crown lying apart from it (under 3 m² and under a
+    // quarter of the crown: a few leaves seen through a gap, a speck left by
+    // a cut) goes to the crown it touches most; a lone speck under 1 m² that
+    // touches no crown is left out.
+    const specks = { joined: 0, dropped: 0, dropped_m2: 0 };
+    if (opts.cleanSpecks !== false) {
+      const comp = new Int32Array(n).fill(-1), queue = new Int32Array(n);
+      const compSize = [], compL = [], bigOf = new Map();
+      for (let i0 = 0; i0 < n; i0++) {
+        const L = labels[i0];
+        if (!L || comp[i0] >= 0) continue;
+        const k = compSize.length;
+        let qh = 0, qt = 0;
+        queue[qt++] = i0; comp[i0] = k;
+        while (qh < qt) {
+          const u = queue[qh++], x = u % w;
+          if (x > 0 && labels[u - 1] === L && comp[u - 1] < 0) { comp[u - 1] = k; queue[qt++] = u - 1; }
+          if (x < w - 1 && labels[u + 1] === L && comp[u + 1] < 0) { comp[u + 1] = k; queue[qt++] = u + 1; }
+          if (u >= w && labels[u - w] === L && comp[u - w] < 0) { comp[u - w] = k; queue[qt++] = u - w; }
+          if (u + w < n && labels[u + w] === L && comp[u + w] < 0) { comp[u + w] = k; queue[qt++] = u + w; }
+        }
+        compSize.push(qt); compL.push(L);
+        const b = bigOf.get(L);
+        if (b === undefined || compSize[b] < qt) bigOf.set(L, k);
+      }
+      const lim3 = 3 / area, lim1 = 1 / area;
+      const smallK = new Set();
+      for (let k = 0; k < compSize.length; k++) {
+        const b = bigOf.get(compL[k]);
+        if (b !== k && compSize[k] < lim3 && compSize[k] <= 0.25 * compSize[b]) smallK.add(k);
+      }
+      if (smallK.size) {
+        const pxOf = new Map();
+        for (let i = 0; i < n; i++) { const k = comp[i]; if (k >= 0 && smallK.has(k)) { if (!pxOf.has(k)) pxOf.set(k, []); pxOf.get(k).push(i); } }
+        for (const [k, P2] of pxOf) {
+          const L = compL[k], touch = new Map();
+          for (const u of P2) {
+            const x = u % w;
+            for (const v of [x > 0 ? u - 1 : -1, x < w - 1 ? u + 1 : -1, u - w, u + w]) {
+              if (v < 0 || v >= n) continue;
+              const l2 = labels[v];
+              if (l2 && l2 !== L) touch.set(l2, (touch.get(l2) || 0) + 1);
+            }
+          }
+          // (only to a crown of the same row: a crown never crosses its row)
+          const rowOf = (l3) => (l3 <= total && pos[l3 - 1] ? pos[l3 - 1][1] : null);
+          let to = 0, tb = 0;
+          for (const [l2, c2] of touch) {
+            if (rowBand && rowOf(L) !== null && rowOf(l2) !== null && rowOf(l2) !== rowOf(L)) continue;
+            if (c2 > tb) { tb = c2; to = l2; }
+          }
+          if (to) { for (const u of P2) labels[u] = to; specks.joined++; }
+          else if (!touch.size && P2.length < lim1) { for (const u of P2) { labels[u] = 0; mask[u] = 0; } specks.dropped++; specks.dropped_m2 += P2.length * area; }
+        }
+      }
+    }
+
     // Crown boxes and areas (after merges and splits).
     const area2 = new Float64Array(total + 1), box = Array.from({ length: total + 1 }, () => [Infinity, Infinity, -Infinity, -Infinity]);
     const sumCX = new Float64Array(total + 1), sumCY = new Float64Array(total + 1);
@@ -4070,6 +5033,7 @@
         const fuT = Ir[0][0] * pts[t][0] + Ir[0][1] * pts[t][1] - phT[0];
         const off = Math.abs(fu - pos[t][0]);
         if (!(off >= 0.6 || (off > 0.5 && Math.round(fuT) === p))) continue;
+        if (opts.dotSeeds !== false && dotCover(t + 1, pos[t][0], pos[t][1]) >= 0.5) { replaceKeptOnOwnDot++; continue; }
         movesL.push({ t, p, q, err: Math.abs(fu - p) });
       }
       movesL.sort((x, y) => x.err - y.err);
@@ -4098,6 +5062,31 @@
     // A crown on a row line but off its place (a young tree replanted at its
     // own spacing, a tree planted a little off) is a pecan and is kept.
     let notPecan = null;
+    // A pecan stands on the straight line of its row (the grower: "never
+    // count the pecan which is not in the straight lines of the rows, the
+    // pecan planted in grass or outside of the row, never count"). A crown
+    // whose middle AND top both lie out in the grass (over a quarter of the
+    // row spacing off its row line) does not stand on its planting place:
+    // it is no pecan of that place (a crown leaning over the grass from a
+    // tree on the row keeps its top on the line and stays).
+    let standingInGrass = 0;
+    if (latticeInfo && phaseAt && opts.offGridCheck !== false && opts.bareSoilRule !== false) {
+      const Is = inv2(a, b);
+      for (let t = 0; t < total; t++) {
+        if (!aliveAll[t] || !pos[t] || !area2[t + 1] || !pts[t]) continue;
+        const cx = (sumCX[t + 1] / area2[t + 1] + 0.5) * pixel, cy = (h - sumCY[t + 1] / area2[t + 1] - 0.5) * pixel;
+        const ph = phaseAt(cx, cy);
+        const dvM = Math.abs(Is[1][0] * cx + Is[1][1] * cy - ph[1] - pos[t][1]);
+        if (dvM < 0.25) continue;
+        const pT = phaseAt(pts[t][0], pts[t][1]);
+        const dvT = Math.abs(Is[1][0] * pts[t][0] + Is[1][1] * pts[t][1] - pT[1] - pos[t][1]);
+        if (dvT < 0.25) continue;
+        // (its canopy over its own dot on the row line: it stands there)
+        if (opts.dotSeeds !== false && dotCover(t + 1, pos[t][0], pos[t][1]) >= 0.5) continue;
+        pos[t] = null;
+        standingInGrass++;
+      }
+    }
     if (latticeInfo && phaseAt && opts.offGridCheck !== false) {
       const Iq = inv2(a, b);
       const offT = [];
@@ -4130,8 +5119,9 @@
           if (q < qLo) qLo = q;
           if (q > qHi) qHi = q;
         }
-        notPecan = { past_the_planted_rows: 0, low_in_alley: 0, small_alone_in_alley: 0, at_image_edge: 0, pecan_usual_top_m: medTop };
+        notPecan = { past_the_planted_rows: 0, low_in_alley: 0, small_alone_in_alley: 0, at_image_edge: 0, pecan_usual_top_m: medTop, crowns_standing_in_the_grass: standingInGrass };
         const gone = new Uint8Array(total + 1);
+        const inAlley = [], alleyUV = new Map(), besidePlace = [];
         for (const t of offT) {
           const l = t + 1;
           const cx = (sumCX[l] / area2[l] + 0.5) * pixel, cy = (h - sumCY[l] / area2[l] - 0.5) * pixel;
@@ -4148,13 +5138,101 @@
           else if (edgeL[l] && (low || tooHigh || pastEnds)) why = "at_image_edge";
           else if (dv >= 0.25 && low) why = "low_in_alley";
           else if (dv >= 0.3 && !touchL[l] && area2[l] * area < 0.25 * medArea) why = "small_alone_in_alley";
+          if (!why && opts.bareSoilRule !== false && dv >= (opts.alleyShare ?? 0.25)) { inAlley.push(t); alleyUV.set(t, [u, v]); continue; }
+          if (!why && opts.bareSoilRule !== false && !young[t]) { besidePlace.push(t); alleyUV.set(t, [u, v]); continue; }
           if (!why) continue;
           notPecan[why]++;
           gone[l] = 1;
           aliveAll[t] = 0;
           if (t < count) alive[t] = 0;
         }
-        if (notPecan.past_the_planted_rows + notPecan.low_in_alley + notPecan.small_alone_in_alley + notPecan.at_image_edge) {
+        // The pecans stand on the bare-soil strips (the row lines); the grass
+        // between the strips is the alley. A crown whose middle lies out in
+        // the grass (over a quarter of the row spacing off every row line) is
+        // no tree of its own: canopy touching a tree on the strip is that
+        // tree's branches spreading over the grass and joins that tree (of
+        // the trees it touches, the one whose planting place is nearest, so
+        // the piece takes the colour of the line through it); canopy touching
+        // no tree on a strip stands in the grass and is not a pecan.
+        notPecan.joined_to_the_tree_on_its_strip = 0;
+        notPecan.joined_m2 = 0;
+        notPecan.alone_in_the_grass_alley = 0;
+        notPecan.alone_in_the_grass_m2 = 0;
+        notPecan.part_of_the_tree_at_its_place = 0;
+        const into = new Int32Array(total + 1);
+        if (inAlley.length || besidePlace.length) {
+          const isA = new Uint8Array(total + 1);
+          for (const t of inAlley) isA[t + 1] = 1;
+          for (const t of besidePlace) isA[t + 1] = 1;
+          const edges = new Map();
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const i = y * w + x, l = labels[i];
+            if (!l || l > total || !isA[l]) continue;
+            // (within 2 pixels: a cut between two crowns can leave a thin seam)
+            for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1,
+              x > 1 ? i - 2 : -1, x < w - 2 ? i + 2 : -1, y > 1 ? i - 2 * w : -1, y < h - 2 ? i + 2 * w : -1]) {
+              if (j < 0) continue;
+              const m = labels[j];
+              if (!m || m === l || m > total || gone[m] || isA[m] || !aliveAll[m - 1] || !pos[m - 1]) continue;
+              let e = edges.get(l);
+              if (!e) edges.set(l, (e = new Map()));
+              e.set(m, (e.get(m) || 0) + 1);
+            }
+          }
+          const la = Math.hypot(a[0], a[1]), lb = Math.abs(a[0] * b[1] - a[1] * b[0]) / la;
+          const placeA = new Map();
+          for (let s = 0; s < total; s++) if (aliveAll[s] && pos[s] && !isA[s + 1] && !gone[s + 1]) placeA.set(pos[s][0] + "," + pos[s][1], s + 1);
+          for (const t of inAlley) {
+            const l = t + 1, e = edges.get(l), [u0, v0] = alleyUV.get(t);
+            let best = 0, bd = Infinity, bn = 0;
+            // only a tree of its own row (the row line nearest to it) that it
+            // touches: the one whose planting place is nearest (a piece
+            // touching no tree of its row stands in the grass: no pecan)
+            const q0 = Math.round(v0);
+            if (e) for (const [m, k] of e) {
+              if (k < 3 || pos[m - 1][1] !== q0) continue;
+              const pm = pos[m - 1], d = Math.hypot((u0 - pm[0]) * la, (v0 - pm[1]) * lb);
+              if (d < bd - 1e-9 || (Math.abs(d - bd) < 1e-9 && k > bn)) { bd = d; bn = k; best = m; }
+            }
+            if (opts.debugAlley) opts.debugAlley({ t, xy: [(sumCX[l] / area2[l] + 0.5) * pixel, (h - sumCY[l] / area2[l] - 0.5) * pixel], uv: [u0, v0], m2: area2[l] * area, touch: e ? [...e].map(([m, k]) => [m, k, pos[m - 1], Math.hypot((u0 - pos[m - 1][0]) * la, (v0 - pos[m - 1][1]) * lb)]) : [], best });
+            aliveAll[t] = 0;
+            if (t < count) alive[t] = 0;
+            if (best) {
+              into[l] = best;
+              notPecan.joined_to_the_tree_on_its_strip++;
+              notPecan.joined_m2 += area2[l] * area;
+              area2[best] += area2[l]; sumCX[best] += sumCX[l]; sumCY[best] += sumCY[l];
+              const bb = box[best], ob = box[l];
+              bb[0] = Math.min(bb[0], ob[0]); bb[1] = Math.min(bb[1], ob[1]); bb[2] = Math.max(bb[2], ob[2]); bb[3] = Math.max(bb[3], ob[3]);
+            } else {
+              gone[l] = 1;
+              notPecan.alone_in_the_grass_alley++;
+              notPecan.alone_in_the_grass_m2 += area2[l] * area;
+            }
+          }
+          // A big crown on the row line off the planting places (not a young
+          // tree), touching the tree of its nearest place, is a piece of that
+          // tree split off it (two tops in one crown) and joins it.
+          for (const t of besidePlace) {
+            const l = t + 1, e = edges.get(l), [u0, v0] = alleyUV.get(t);
+            const L = placeA.get(Math.round(u0) + "," + Math.round(v0));
+            if (!L || !e || (e.get(L) || 0) < 3) continue;
+            aliveAll[t] = 0;
+            if (t < count) alive[t] = 0;
+            into[l] = L;
+            notPecan.part_of_the_tree_at_its_place++;
+            area2[L] += area2[l]; sumCX[L] += sumCX[l]; sumCY[L] += sumCY[l];
+            const bb = box[L], ob = box[l];
+            bb[0] = Math.min(bb[0], ob[0]); bb[1] = Math.min(bb[1], ob[1]); bb[2] = Math.max(bb[2], ob[2]); bb[3] = Math.max(bb[3], ob[3]);
+          }
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (l && into[l]) labels[i] = into[l]; }
+          for (let l = 1; l <= total; l++) if (into[l]) area2[l] = 0;
+          // (each tree keeps its middle on its strip: the diagonal goes on
+          // through the tree, not out over the grass)
+          notPecan.joined_m2 = Math.round(notPecan.joined_m2 * 10) / 10;
+          notPecan.alone_in_the_grass_m2 = Math.round(notPecan.alone_in_the_grass_m2 * 10) / 10;
+        }
+        if (gone.some((g) => g)) {
           for (let i = 0; i < n; i++) if (gone[labels[i]]) { labels[i] = 0; mask[i] = 0; }
           for (let l = 1; l <= total; l++) if (gone[l]) area2[l] = 0;
         }
@@ -4830,7 +5908,7 @@
     const crownWave =lineStyle === "centre" || lineStyle === "crowns";
     const straightLines = latticeMode && (lineStyle === "straight" || lineStyle === "bent" || crownWave) && !!phaseAt;
     const lanes = straightLines || (opts.lineMode || "lanes") === "lanes";
-    let bentToCanopy = 0, straightened = 0, straightNudged = 0, shiftedRowSteps = 0, rowsPlantedShifted = [];
+    let bentToCanopy = 0, straightened = 0, straightNudged = 0, straightBendMost = 0, shiftedRowSteps = 0, rowsPlantedShifted = [];
     const placesOf = new Map();            // num -> its planting places {u, v, r, p}
     const gateKinds = { tiny: 0, lean: 0, leanCore: 0, off: 0 };
     if (straightLines) {
@@ -5374,35 +6452,61 @@
             if (vB > pathS[pathS.length - 1][1]) pathS.push([at(vB), vB]);
             if (hard.length) bentToCanopy++;
             if (opts.debugGate) opts.debugGate(num, ks.map((kk) => ({ su: kk.su, sv: kk.sv, t: kk.t, free: !!kk.free })), gates.map((g) => ({ v: g.v, lo: g.lo + ref(g.v), hi: g.hi + ref(g.v), clo: g.clo === undefined ? null : g.clo + ref(g.v), chi: g.chi === undefined ? null : g.chi + ref(g.v), t: g.kk.t, xyLo: toXY(g.lo + ref(g.v), g.v), xyHi: toXY(g.hi + ref(g.v), g.v), atU: at(g.v), hard: !!(g.kk.free || g.kk.recv), hit: g.clo === undefined ? null : (at(g.v) >= g.clo + ref(g.v) && at(g.v) <= g.chi + ref(g.v)) })), pathS.map(([u, v]) => toXY(u, v)), best);   // testing only
-            // (a crown the straight line just misses - it stands a little off
-            // its planting place - is still crossed: the line is nudged over to
-            // it by at most half a metre, the nudge spread smoothly over the
-            // row before and after, so the line still reads straight)
-            const nudgeMax = opts.straightNudge ?? Math.min(0.5, 0.1 * inRow), R = 0.5 * rowSpacing;
+            // (a crown the straight line misses - it stands off its planting
+            // place - is still crossed, the grower: "the diagonal is not
+            // passing through here, that is a big problem": the line bends
+            // over into it, by up to 0.4 of a tree spacing, the bend spread
+            // smoothly over the row before and after and back on the straight
+            // line at the rows beside, so every own crown is crossed and the
+            // line runs straight everywhere else. Two neighbouring rows bent
+            // the same way join into one smooth stretch.)
+            const nudgeMax = opts.straightNudge ?? 0.4 * inRow, R = rowSpacing;
             const bends = [];
-            if (nudgeMax > 0) for (const g of soft) {
-              if (g.kk.t === undefined || !g.runs.length) continue;
-              const oAt = (f) => best.eA + (best.eB - best.eA) * f;
-              if (g.runs.some((r) => oAt(r.f) >= r.lo && oAt(r.f) <= r.hi)) continue;
-              // (through the middle of the crown's stretch nearest the line
-              // when the nudge allows, else just over its edge)
-              let pick = null;
-              for (const r of g.runs) {
-                const o = oAt(r.f), mg = Math.min(0.25, 0.5 * (r.hi - r.lo));
-                const mid = 0.5 * (r.lo + r.hi) - o, edgeD = o < r.lo ? r.lo + mg - o : r.hi - mg - o;
-                const need = Math.abs(mid) <= nudgeMax ? mid : edgeD;
-                if (!pick || Math.abs(need) < Math.abs(pick.d)) pick = { v: r.v, d: need };
-              }
-              if (opts.debugBend) opts.debugBend(num, g.kk.t, pick, hard.map((hg) => hg.v), bends.map((b2) => b2.v));   // testing only
-              if (!pick || Math.abs(pick.d) > nudgeMax || hard.some((hg) => Math.abs(hg.v - pick.v) < R + 0.45 * rowSpacing)) continue;
-              if (bends.some((b2) => Math.abs(b2.v - pick.v) < R)) continue;
-              bends.push(pick);
-            }
             const bumpOf = (v, list) => {
               let s2 = 0;
               for (const b2 of list) { const x = Math.abs(v - b2.v) / R; if (x < 1) s2 += b2.d * 0.5 * (1 + Math.cos(Math.PI * x)); }
               return s2;
             };
+            // (metres of line over crowns of the OTHER colour between v0 and
+            // v1, with the given bends: a bend into its own crown should not
+            // take the line over the canopy of the other colour)
+            const otherOver = (list, v0, v1) => {
+              let m = 0;
+              for (let v = v0; v <= v1; v += 0.25) {
+                const [x, y] = toXY(at(v) + bumpOf(v, list), v), l = labelAt(x, y);
+                if (l > 0 && diagOfLabel[l] && Math.abs(diagOfLabel[l]) % 2 !== Math.abs(num) % 2) m += 0.25;
+              }
+              return m;
+            };
+            if (nudgeMax > 0) for (const g of soft) {
+              if (g.kk.t === undefined || !g.runs.length) continue;
+              const oAt = (f) => best.eA + (best.eB - best.eA) * f;
+              if (g.runs.some((r) => oAt(r.f) >= r.lo && oAt(r.f) <= r.hi)) continue;
+              // (well inside the crown's stretch nearest the line: through its
+              // middle when that is close, else just inside its edge; of the
+              // ways in, the one over the least canopy of the other colour,
+              // then the smallest bend)
+              const opts2 = [];
+              for (const r of g.runs) {
+                const o = oAt(r.f), mg = Math.min(0.5, 0.4 * (r.hi - r.lo));
+                const mid = 0.5 * (r.lo + r.hi) - o, edgeD = o < r.lo ? r.lo + mg - o : r.hi - mg - o;
+                const need = Math.abs(mid) <= Math.min(0.5, nudgeMax) ? mid : edgeD;
+                if (Math.abs(need) <= nudgeMax) opts2.push({ v: r.v, d: need });
+              }
+              opts2.sort((p1, p2) => Math.abs(p1.d) - Math.abs(p2.d));
+              let pick = opts2[0] || null;
+              if (opts2.length > 1) {
+                let bestX = Infinity;
+                for (const c of opts2.slice(0, 12)) {
+                  const x = otherOver(bends.concat([c]), c.v - R, c.v + R) - otherOver(bends, c.v - R, c.v + R) + 0.1 * Math.abs(c.d);
+                  if (x < bestX - 1e-9) { bestX = x; pick = c; }
+                }
+              }
+              if (opts.debugBend) opts.debugBend(num, g.kk.t, pick, hard.map((hg) => hg.v), bends.map((b2) => b2.v));   // testing only
+              if (!pick || Math.abs(pick.d) > nudgeMax || hard.some((hg) => Math.abs(hg.v - pick.v) < R + 0.45 * rowSpacing)) continue;
+              if (bends.some((b2) => Math.abs(b2.v - pick.v) < 0.5 * R)) continue;
+              bends.push(pick);
+            }
             // (a nudge that would take the line off another crown is not made)
             const hitWith = (g, list) => g.runs.some((r) => { const o = best.eA + (best.eB - best.eA) * r.f + bumpOf(r.v, list); return o >= r.lo && o <= r.hi; });
             for (let k = bends.length - 1; k >= 0; k--) {
@@ -5411,6 +6515,7 @@
               if (lost) bends.splice(k, 1);
             }
             straightNudged += bends.length;
+            for (const b2 of bends) straightBendMost = Math.max(straightBendMost, Math.abs(b2.d));
             const bump = (v) => bumpOf(v, bends);
             const line = [];
             let kp = 0;
@@ -6384,6 +7489,7 @@
     // a missing tree (the two trees either side of it share a colour, and
     // the place between them shows the other one).
     const emptyPlaces = [];
+    let dotsUnderCanopy = 0;
     if (latticeMode && latticeInfo) {
       const placed = pos.filter(Boolean);
       const minI0 = Math.min(...placed.map((p) => p[0])), minJ0 = Math.min(...placed.map((p) => p[1]));
@@ -6410,7 +7516,23 @@
         // diagonal may start just past the place)
         const dnum = numberOf(p * stepDir[1] - q * stepDir[0]), dl = lines.get(dnum);
         if (!dl || !dl.length) continue;
-        emptyPlaces.push({ x: xy[0], y: xy[1], grid_row: q - minJ0 + 1, grid_tree: p - minI0 + 1, diagonal: numberOf(p * stepDir[1] - q * stepDir[0]) });
+        // (a dot still under canopy: a pecan there that got no crown of its
+        // own - should not happen; counted as a check)
+        let tot = 0, cov = 0;
+        {
+          const rc = Math.max(1.5 * pixel, 0.12 * len(a)), rp = Math.ceil(rc / pixel);
+          const c0 = Math.floor(xy[0] / pixel), r0 = h - 1 - Math.floor(xy[1] / pixel);
+          for (let dy = -rp; dy <= rp; dy++) for (let dx = -rp; dx <= rp; dx++) {
+            if ((dx * dx + dy * dy) * pixel * pixel > rc * rc) continue;
+            const yy = r0 + dy, xx = c0 + dx;
+            if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue;
+            tot++;
+            if (labels[yy * w + xx]) cov++;
+          }
+        }
+        const underCanopy = tot > 0 && cov >= 0.5 * tot;
+        if (underCanopy) dotsUnderCanopy++;
+        emptyPlaces.push({ x: xy[0], y: xy[1], grid_row: q - minJ0 + 1, grid_tree: p - minI0 + 1, diagonal: numberOf(p * stepDir[1] - q * stepDir[0]), under_canopy: underCanopy });
       }
     }
 
@@ -6422,8 +7544,10 @@
       if (!aliveAll[t] || !(area2[t + 1] * area >= 2.0 || (young[t] && area2[t + 1] > 0))) continue;
       const polys = tracePolygons(labels, w, t + 1, box[t + 1]).map((poly) =>
         poly.map((ring) => {
-          const s = simplifyRing(ring.concat([ring[0]]), 0.6);
-          return s.map(([cx, cy]) => [cx * pixel, (h - cy) * pixel]);
+          let s = simplifyRing(ring.concat([ring[0]]), 0.6);
+          // (rounded off like a real crown edge, not the pixel staircase)
+          if (opts.smoothOutlines !== false) s = simplifyRing(smoothRing(s, 2), 0.08);
+          return s.map(([cx, cy]) => [Math.round(cx * pixel * 100) / 100, Math.round((h - cy) * pixel * 100) / 100]);
         }));
       if (!polys.length) continue;
       const flags = [];
@@ -6527,6 +7651,8 @@
         not_pecan_off_grid: notPecan,
         thinned_before: rowRule,
         grass_at_crown_edges: grassTrim,
+        dark_ground_between_crowns_left_out: darkGround,
+        crowns_kept_in_their_own_row: rowBand,
         young_slivers_of_big_crowns_not_counted: youngSliver,
         young_tiny_without_height_not_counted: youngTiny,
         young_full_resolution: fineSearch && {
@@ -6545,11 +7671,13 @@
         design_ft: design,
         line_style: straightLines ? (crownWave ? "centre" : "straight") : "lanes",
         line_bends_to_reach_canopy: bentToCanopy,
-        straight_lines_nudged_half_a_metre_to_reach_a_crown: straightNudged,
+        straight_lines_bent_to_reach_a_crown: straightNudged,
+        straight_lines_bend_most_m: Math.round(straightBendMost * 100) / 100,
         straight_lines_step_over_in_rows_planted_shifted: shiftedRowSteps,
         // (rows planted shifted along: the straight lines run on through them
         // at the place where the pecan should be by the spacing)
         rows_planted_shifted_lines_kept_straight: rowsPlantedShifted.map((r) => r - minJ + 1),
+        crown_specks_joined_or_left_out: specks,
         line_gates_small_or_leaning_crowns: gateKinds,
         line_stretches_straightened_to_keep_apart: straightened,
         crown_pixels_reassigned_by_planting_place: regrown,
@@ -6568,6 +7696,9 @@
         },
         inferred_rejected_bare: bareKept,
         crowns_moved_to_place_of_their_middle: replaced + replacedLate,
+        crowns_kept_on_their_own_dot_covering_two_dots: replaceKeptOnOwnDot,
+        empty_dots_still_under_canopy: dotsUnderCanopy,
+        crowns_cut_between_their_diagonals: diagCells,
         crowns_crossed_by_their_diagonal: onGrid ? crossedOwn / onGrid : null,
       },
       segmentation: {
@@ -6587,6 +7718,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-11a",
+    VERSION: "2026-12-11b",
   };
 })();
