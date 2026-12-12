@@ -1823,6 +1823,16 @@
       if (dc && dc.canopy_given_to_the_tree_of_its_diagonal_m2) items.push([true, `Each crown is crossed only by its own diagonal: between two trees of a row the border runs midway between their two diagonals, along the low gap between the crowns. ${fmtArea(dc.canopy_given_to_the_tree_of_its_diagonal_m2)} of canopy lying on a neighbour's diagonal went to that neighbour${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch ? `; ${fmtInt(dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch)} loose piece${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch === 1 ? "" : "s"} off ${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch === 1 ? "its" : "their"} own diagonal went to the tree ${dc.pieces_apart_off_their_diagonal_given_to_the_tree_they_touch === 1 ? "it grows" : "they grow"} from` : ""}.`, ""]);
       const rb = ds.crowns_kept_in_their_own_row;
       if (rb && rb.crowns_reaching_into_the_next_row) items.push([true, `No crown reaches into the next row: canopy past the middle of the alley went to the tree of that row (${fmtArea(rb.given_to_that_rows_tree_m2)})${rb.left_out_m2 ? `, or was left out where no tree of that row stands near (${fmtArea(rb.left_out_m2)})` : ""}.`, ""]);
+      const fg = ds.grass_at_the_foot_of_grown_crowns;
+      if (fg && (fg.removed_m2 || fg.tall_grass_removed_m2 || fg.crowns_not_above_the_grass_dropped || fg.grass_around_young_crowns_m2)) {
+        const gp = [];
+        if (fg.removed_m2) gp.push(`${fmtArea(fg.removed_m2)} of grass and weeds at the foot of ${fmtInt(fg.crowns)} grown crown${fg.crowns === 1 ? "" : "s"} (lower than a third of the tree in the DSM)`);
+        if (fg.tall_grass_removed_m2) gp.push(`${fmtArea(fg.tall_grass_removed_m2)} of tall grass around ${fmtInt(fg.crowns_in_tall_grass_trimmed)} crown${fg.crowns_in_tall_grass_trimmed === 1 ? "" : "s"} (canopy no higher than the grass beside it)`);
+        if (fg.grass_around_young_crowns_m2) gp.push(`${fmtArea(fg.grass_around_young_crowns_m2)} of grass around ${fmtInt(fg.young_crowns_trimmed_to_their_crown)} young or small tree${fg.young_crowns_trimmed_to_their_crown === 1 ? "" : "s"} (a young pecan is a compact crown on its row line)`);
+        if (fg.crowns_not_above_the_grass_dropped) gp.push(`${fmtInt(fg.crowns_not_above_the_grass_dropped)} patch${fg.crowns_not_above_the_grass_dropped === 1 ? "" : "es"} of tall grass not counted as a pecan (it stands nowhere above the grass)`);
+        const sk = fg.saplings_kept_on_their_planting_place_grass_beside_dropped;
+        items.push([true, `Pecans only, no grass: pecan is planted on the row lines and stands above the grass, so grass and weeds the colour step took for leaves were left out of the canopy using the DSM: ${gp.join("; ")}.${sk ? ` ${fmtInt(sk)} sapling${sk === 1 ? "" : "s"} on ${sk === 1 ? "its" : "their"} planting place ${sk === 1 ? "was" : "were"} kept, the grass patch beside ${sk === 1 ? "it" : "them"} left out.` : ""}`, ""]);
+      }
     }
     {
       const nud = ds.straight_lines_bent_to_reach_a_crown ?? ds.straight_lines_nudged_half_a_metre_to_reach_a_crown, steps = ds.straight_lines_step_over_in_rows_planted_shifted;

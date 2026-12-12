@@ -1769,13 +1769,17 @@
         const bmax = new Float32Array(tw * th);
         for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, v = chm[i]; if (mask[i] && Number.isFinite(v)) { const k = ((y / T) | 0) * tw + ((x / T) | 0); if (v > bmax[k]) bmax[k] = v; } }
         const top3 = (x, y) => { const bx = (x / T) | 0, by = (y / T) | 0; let m = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = bx + dx, Yb = by + dy; if (X >= 0 && Yb >= 0 && X < tw && Yb < th && bmax[Yb * tw + X] > m) m = bmax[Yb * tw + X]; } return m; };
-        const groundI = [], coreI = [];
+        // (also the OPEN ground in the sun, grass and soil well away from
+        // the canopy: the grower, "never count grass": sunlit grass beside a
+        // crown is not leaves either)
+        const groundI = [], coreI = [], openI = [];
         for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
           const i = y * w + x;
           if (!valid[i]) continue;
           if (!mask[i]) {
             const R = rgba[4 * i], G = rgba[4 * i + 1], B = rgba[4 * i + 2];
             if (away[i] * pixel > 1.5 && Yg[i] < darkYf && (2 * G - R - B) / (R + G + B + 1) > 0.02) groundI.push(i);
+            else if (away[i] * pixel > 1.5 && Yg[i] >= darkYf && (!Number.isFinite(chm[i]) || chm[i] < 0.5)) openI.push(i);
           } else if (Number.isFinite(chm[i])) {
             const tp = top3(x, y);
             if (tp > 3 && chm[i] >= 0.7 * tp) coreI.push(i);
@@ -1794,10 +1798,13 @@
         };
         if (groundI.length >= 500 && coreI.length >= 500) {
           const mG = fitG(groundI), mL = fitG(coreI);
+          // (tested 2026-12-12: young pecans in the sun read as sunlit grass
+          // and were lost, so it is OFF unless opts.openGround is true)
+          const mO = opts.openGround === true && openI.length >= 500 ? fitG(openI) : null;
           if (mG && mL) {
             const llOf = (m, f) => { let q = 0; const d = f.map((v, a2) => v - m.mu[a2]); for (let a2 = 0; a2 < 4; a2++) for (let b2 = 0; b2 < 4; b2++) q += d[a2] * m.Ci[a2 * 4 + b2] * d[b2]; return -0.5 * (q + m.ld); };
-            for (let i = 0; i < n; i++) if (mask[i]) { const f = feat(i); if (llOf(mL, f) >= llOf(mG, f)) leaf[i] = 1; }
-            learnt = { shaded_ground_cells: groundI.length, crown_cells: coreI.length };
+            for (let i = 0; i < n; i++) if (mask[i]) { const f = feat(i), lL = llOf(mL, f); if (lL >= llOf(mG, f) && (!mO || lL >= llOf(mO, f))) leaf[i] = 1; }
+            learnt = { shaded_ground_cells: groundI.length, crown_cells: coreI.length, sunlit_ground_cells: mO ? openI.length : 0 };
             leafRule = "brightness_texture_colour_learnt";
           }
         }
@@ -4928,6 +4935,288 @@
       diagCells = { neighbour_borders_moved: pairsMoved, canopy_given_to_the_tree_of_its_diagonal_m2: Math.round(movedD * area), of_it_two_or_more_diagonals_away_m2: Math.round(farMoved * area), pieces_apart_off_their_diagonal_given_to_the_tree_they_touch: piecesMoved, left_where_a_crown_would_lose_too_much: keptBack };
     }
 
+    // Grass at the foot of a grown pecan (the grower: "proper segmentation,
+    // no grass", "you have the DSM and the ortho"). Beside a crown the
+    // elevation model is smeared over the grass and weeds at its foot: they
+    // read 1 to 2.5 m and the colour step takes them for the crown's lower
+    // leaves, so light grass strips hung on the crowns. On a grown tree (its
+    // own top at least 5 m) canopy lower than a third of its own top (and
+    // under 1.5 m) is not its crown and is left out; young trees and smaller
+    // trees keep all their leaves, and so does the middle of every crown
+    // (within a fifth of a step of its top).
+    const footGrass = { crowns: 0, removed_m2: 0 };
+    if (chm && opts.footTrim !== false) {
+      const frac = opts.footShare ?? 0.35, minTop = opts.footMinTop ?? 5;
+      const cntH = new Int32Array(total + 1);
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total && Number.isFinite(chm[i])) cntH[l]++; }
+      const offH = new Int32Array(total + 2);
+      for (let l = 1; l <= total; l++) offH[l + 1] = offH[l] + cntH[l];
+      const valsH = new Float32Array(offH[total + 1]), fillH = offH.slice();
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total && Number.isFinite(chm[i])) valsH[fillH[l]++] = chm[i]; }
+      const topH = new Float32Array(total + 1);
+      for (let l = 1; l <= total; l++) {
+        if (!cntH[l]) continue;
+        const v = valsH.subarray(offH[l], offH[l + 1]).sort();
+        topH[l] = v[Math.floor(0.95 * (v.length - 1))];
+      }
+      const keepR = 0.2 * inRow, hitL = new Uint8Array(total + 1);
+      let removedF = 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x, l = labels[i];
+        if (!l || l > total) continue;
+        const tp = topH[l];
+        if (!(tp >= minTop)) continue;
+        const v = chm[i];
+        if (!Number.isFinite(v) || v >= Math.max(1.5, frac * tp)) continue;
+        const tt = pts[l - 1];
+        if (tt && Math.hypot((x + 0.5) * pixel - tt[0], (h - y - 0.5) * pixel - tt[1]) < keepR) continue;
+        labels[i] = 0; mask[i] = 0; removedF++; hitL[l] = 1;
+      }
+      footGrass.removed_m2 = Math.round(removedF * area);
+      for (let l = 1; l <= total; l++) footGrass.crowns += hitL[l];
+
+      // Tall grass and weeds (the grower: "pecan is planted on lines, its
+      // canopy is not like grass", "keep the pecan only"). Where the ground
+      // around a crown is tall grass (it reads 0.8 m or more in the
+      // elevation model, measured 0.4 to 1.2 m outside the crown), the
+      // crown's canopy no higher than that grass + 0.8 m is grass too and is
+      // left out (the crown's own middle above it stays); a crown that does
+      // not stand above the grass at all is no pecan. Young trees on bare
+      // strips (low ground around) are not touched.
+      if (opts.tallGrass !== false) {
+        const r0 = Math.max(1, Math.round(0.4 / pixel)), r1 = Math.max(r0 + 1, Math.round(1.2 / pixel));
+        const src = new Int32Array(n), dist = new Uint16Array(n).fill(65535), qq = new Int32Array(n);
+        let qh = 0, qt = 0;
+        for (let i = 0; i < n; i++) if (labels[i] && labels[i] <= total) { src[i] = labels[i]; dist[i] = 0; qq[qt++] = i; }
+        while (qh < qt) {
+          const u = qq[qh++], d = dist[u] + 1;
+          if (d > r1) continue;
+          const x = u % w;
+          for (const v of [x > 0 ? u - 1 : -1, x < w - 1 ? u + 1 : -1, u - w, u + w]) {
+            if (v < 0 || v >= n || dist[v] <= d || labels[v] || !valid[v]) continue;
+            dist[v] = d; src[v] = src[u]; qq[qt++] = v;
+          }
+        }
+        const ringN = new Int32Array(total + 1);
+        for (let i = 0; i < n; i++) if (!labels[i] && dist[i] >= r0 && dist[i] <= r1 && src[i] && Number.isFinite(chm[i])) ringN[src[i]]++;
+        const ringOff = new Int32Array(total + 2);
+        for (let l = 1; l <= total; l++) ringOff[l + 1] = ringOff[l] + ringN[l];
+        const ringV = new Float32Array(ringOff[total + 1]), ringF = ringOff.slice();
+        for (let i = 0; i < n; i++) if (!labels[i] && dist[i] >= r0 && dist[i] <= r1 && src[i] && Number.isFinite(chm[i])) ringV[ringF[src[i]]++] = chm[i];
+        const grassAt = new Float32Array(total + 1);
+        for (let l = 1; l <= total; l++) {
+          if (ringN[l] < 8) continue;
+          const v = ringV.subarray(ringOff[l], ringOff[l + 1]).sort();
+          grassAt[l] = v[Math.floor(0.5 * (v.length - 1))];
+        }
+        // (own top again, over the canopy left after the foot trim)
+        const topT = new Float32Array(total + 1), medT = new Float32Array(total + 1), pxT = new Int32Array(total + 1);
+        {
+          const c2 = new Int32Array(total + 1);
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total && Number.isFinite(chm[i])) c2[l]++; }
+          const o2 = new Int32Array(total + 2);
+          for (let l = 1; l <= total; l++) o2[l + 1] = o2[l] + c2[l];
+          const v2 = new Float32Array(o2[total + 1]), f2 = o2.slice();
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total && Number.isFinite(chm[i])) v2[f2[l]++] = chm[i]; }
+          for (let l = 1; l <= total; l++) if (c2[l]) { const v = v2.subarray(o2[l], o2[l + 1]).sort(); topT[l] = v[Math.floor(0.95 * (v.length - 1))]; medT[l] = v[Math.floor(0.5 * (v.length - 1))]; pxT[l] = c2[l]; }
+        }
+        const gMin = opts.tallGrassMin ?? 0.8, above = opts.tallGrassAbove ?? 0.8;
+        const notTree = new Uint8Array(total + 1);
+        for (let l = 1; l <= total; l++) if (grassAt[l] >= gMin && topT[l] < grassAt[l] + above + 0.4) notTree[l] = 1;
+        // (a "young tree" that is a wide patch, over 5 m², about knee to
+        // chest high all over (middle 0.8 to 1.45 m, top under 2.7 m) is a
+        // patch of tall grass in a gap: a young pecan that wide stands
+        // higher, and a sapling the elevation model cannot see reads flat)
+        let youngGrass = 0;
+        for (let l = 1; l <= total; l++) {
+          if (notTree[l] || !young[l - 1] || pxT[l] * area < 5) continue;
+          if (medT[l] >= 0.8 && medT[l] < 1.45 && topT[l] < 2.7) { notTree[l] = 1; youngGrass++; }
+        }
+        // (a sapling on its planting place stays: when a crown taken for
+        // grass has, at its own top, a small separate piece (0.3 to 4 m²)
+        // that the elevation model reads low (mostly under 1 m: a sapling it
+        // cannot see, not tall grass), that piece is the young pecan and is
+        // kept; the grass patch it was joined to goes)
+        const keepPx = new Uint8Array(n), sap = new Uint8Array(total + 1);
+        let saplings = 0;
+        if (opts.keepSapling !== false) {
+          const seen = new Uint8Array(n), stack = new Int32Array(n);
+          const bestD = new Float32Array(total + 1).fill(Infinity), bestC = new Array(total + 1), bestOk = new Uint8Array(total + 1);
+          for (let s = 0; s < n; s++) {
+            const l = labels[s];
+            if (!l || l > total || !notTree[l] || seen[s]) continue;
+            const tt = pts[l - 1];
+            let sp = 0, low = 0, fin = 0, dmin = Infinity;
+            const comp = [];
+            stack[sp++] = s; seen[s] = 1;
+            while (sp) {
+              const u = stack[--sp]; comp.push(u);
+              const ux = u % w, uy = (u / w) | 0, v = chm[u];
+              if (Number.isFinite(v)) { fin++; if (v < 1.0) low++; }
+              if (tt) { const d = Math.hypot((ux + 0.5) * pixel - tt[0], (h - uy - 0.5) * pixel - tt[1]); if (d < dmin) dmin = d; }
+              for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const xx = ux + dx, yy = uy + dy;
+                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                const q = yy * w + xx;
+                if (seen[q] || labels[q] !== l) continue;
+                seen[q] = 1; stack[sp++] = q;
+              }
+            }
+            if (dmin < bestD[l]) {
+              const m2 = comp.length * area;
+              bestD[l] = dmin; bestC[l] = comp;
+              bestOk[l] = dmin <= 0.6 && m2 >= 0.3 && m2 <= 4 && (fin === 0 || low >= 0.5 * fin) ? 1 : 0;
+            }
+          }
+          for (let l = 1; l <= total; l++) {
+            if (!notTree[l] || !bestOk[l]) continue;
+            for (const u of bestC[l]) keepPx[u] = 1;
+            sap[l] = 1; saplings++;
+          }
+        }
+        let removedG = 0, crownsG = 0;
+        const hitG = new Uint8Array(total + 1);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const i = y * w + x, l = labels[i];
+          if (!l || l > total) continue;
+          const gl = grassAt[l];
+          if (sap[l]) {
+            if (keepPx[i]) continue;
+          } else if (!notTree[l]) {
+            if (!(gl >= gMin)) continue;
+            const v = chm[i];
+            if (!Number.isFinite(v) || v >= gl + above || v >= 0.6 * topT[l]) continue;
+            const tt = pts[l - 1];
+            if (tt && Math.hypot((x + 0.5) * pixel - tt[0], (h - y - 0.5) * pixel - tt[1]) < keepR) continue;
+          }
+          labels[i] = 0; mask[i] = 0; removedG++; hitG[l] = 1;
+        }
+        for (let l = 1; l <= total; l++) if (notTree[l] && !sap[l]) { aliveAll[l - 1] = 0; crownsG++; }
+        // A young or small pecan is a compact crown on its row line (the
+        // grower: "pecan is planted in row lines, why are you counting
+        // grass"): its crown reaches at most about 0.6 of its height (at
+        // least 1 m) from its own top; canopy further out is the grass
+        // and weeds around it and is left out.
+        let tails = 0;
+        if (opts.compactYoung !== false) {
+          const hitT = new Uint8Array(total + 1);
+          // (measured from the thickest part of the crown, the point deepest
+          // inside it: a thin grass tail is never that)
+          const inner = new Uint8Array(n);
+          for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+            const i = y * w + x, l = labels[i];
+            if (l && labels[i - 1] === l && labels[i + 1] === l && labels[i - w] === l && labels[i + w] === l) inner[i] = 1;
+          }
+          const depth = edt(inner, w, h);
+          const coreAt = new Int32Array(total + 1).fill(-1), allC = new Int32Array(total + 1);
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total) { allC[l]++; if (coreAt[l] < 0 || depth[i] > depth[coreAt[l]]) coreAt[l] = i; } }
+          // (a crown mostly outside the elevation model is not judged by it)
+          for (let l = 1; l <= total; l++) if (pxT[l] < 0.5 * allC[l] && !young[l - 1]) coreAt[l] = -1;
+          // (a sapling-sized crown, 3 m² or less, has no tail worth cutting)
+          for (let l = 1; l <= total; l++) if (allC[l] * area <= 3) coreAt[l] = -1;
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const i = y * w + x, l = labels[i];
+            if (!l || l > total) continue;
+            const t = l - 1;
+            if (!(topT[l] < 4.5 || (young[t] && topT[l] < 5))) continue;
+            const ci = coreAt[l];
+            if (ci < 0) continue;
+            const tt = [((ci % w) + 0.5) * pixel, (h - ((ci / w) | 0) - 0.5) * pixel];
+            const R = Math.max(1.0, 0.6 * topT[l]);
+            if (Math.hypot((x + 0.5) * pixel - tt[0], (h - y - 0.5) * pixel - tt[1]) <= R) continue;
+            // (and the leaves at its own top / planting place stay)
+            const pt = pts[t];
+            if (pt && Math.hypot((x + 0.5) * pixel - pt[0], (h - y - 0.5) * pixel - pt[1]) <= 0.5) continue;
+            labels[i] = 0; mask[i] = 0; tails++; hitT[l] = 1;
+          }
+          footGrass.grass_around_young_crowns_m2 = Math.round(tails * area);
+          footGrass.young_crowns_trimmed_to_their_crown = hitT.reduce((s, v) => s + v, 0);
+        }
+        footGrass.tall_grass_removed_m2 = Math.round(removedG * area);
+        footGrass.crowns_in_tall_grass_trimmed = hitG.reduce((s, v) => s + v, 0);
+        footGrass.crowns_not_above_the_grass_dropped = crownsG;
+        footGrass.wide_grass_patches_taken_for_young_trees_dropped = youngGrass;
+        footGrass.saplings_kept_on_their_planting_place_grass_beside_dropped = saplings;
+      }
+
+      // Colour of the leaves (the grower: "the colour of pecan canopy is not
+      // like grass or vegetation"). Learnt in this image: the pecan leaves
+      // (the upper part of the grown crowns, at least 4 m high) against the
+      // green ground cover (grass and weeds well away from the canopy), each
+      // by brightness, fine leaf texture, greenness and yellowness. A low
+      // crown (its top under 4.5 m: young trees, bushes, grass) whose pixels
+      // on average look more like the grass than like the pecan leaves is
+      // not a pecan and is left out.
+      const fineX = input.fine || (rgba && rgba.fine) || null;
+      // (tested 2026-12-12: young pecans on the strips read as grass and
+      // were lost, grass beside big crowns read as leaves; OFF unless
+      // opts.leafColour is true)
+      if (opts.leafColour === true && fineX && fineX.length === n) {
+        const Yc = (i) => 0.299 * rgba[4 * i] + 0.587 * rgba[4 * i + 1] + 0.114 * rgba[4 * i + 2];
+        const featC = (i) => {
+          const R = rgba[4 * i], G = rgba[4 * i + 1], B = rgba[4 * i + 2], y = Yc(i);
+          return [Math.log1p(y), Math.log(fineX[i] / (y + 1) + 0.01), (2 * G - R - B) / (R + G + B + 1), ((R + G) / 2 - B) / (y + 1)];
+        };
+        const topC = new Float32Array(total + 1);
+        {
+          const c2 = new Int32Array(total + 1);
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total && Number.isFinite(chm[i])) c2[l]++; }
+          const o2 = new Int32Array(total + 2);
+          for (let l = 1; l <= total; l++) o2[l + 1] = o2[l] + c2[l];
+          const v2 = new Float32Array(o2[total + 1]), f2 = o2.slice();
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total && Number.isFinite(chm[i])) v2[f2[l]++] = chm[i]; }
+          for (let l = 1; l <= total; l++) if (c2[l]) { const v = v2.subarray(o2[l], o2[l + 1]).sort(); topC[l] = v[Math.floor(0.95 * (v.length - 1))]; }
+        }
+        const crownBin = new Uint8Array(n);
+        for (let i = 0; i < n; i++) crownBin[i] = labels[i] ? 1 : 0;
+        const awayC = edt(not(crownBin), w, h);
+        const leafI = [], grassI = [];
+        for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+          const i = y * w + x;
+          if (!valid[i]) continue;
+          const l = labels[i];
+          if (l && l <= total) {
+            if (topC[l] >= 4 && Number.isFinite(chm[i]) && chm[i] >= 0.7 * topC[l]) leafI.push(i);
+          } else if (!l && awayC[i] * pixel > 1.5) {
+            const R = rgba[4 * i], G = rgba[4 * i + 1], B = rgba[4 * i + 2];
+            if ((2 * G - R - B) / (R + G + B + 1) > 0.02 && !(chm[i] >= 2.5)) grassI.push(i);
+          }
+        }
+        const fitC = (list) => {
+          let L = list;
+          if (L.length > 20000) { const st = L.length / 20000; L = Array.from({ length: 20000 }, (_, k) => list[Math.floor(k * st)]); }
+          const k = 4, mu = new Float64Array(k), C = new Float64Array(k * k);
+          const rows = L.map(featC);
+          for (const r of rows) for (let a2 = 0; a2 < k; a2++) mu[a2] += r[a2] / rows.length;
+          for (const r of rows) for (let a2 = 0; a2 < k; a2++) for (let b2 = 0; b2 < k; b2++) C[a2 * k + b2] += (r[a2] - mu[a2]) * (r[b2] - mu[b2]) / rows.length;
+          for (let a2 = 0; a2 < k; a2++) C[a2 * k + a2] += 1e-4;
+          const inv = invertSym(C, k);
+          return inv && { mu, Ci: inv.inv, ld: inv.logdet };
+        };
+        const mLeaf = leafI.length >= 500 ? fitC(leafI) : null, mGrass = grassI.length >= 500 ? fitC(grassI) : null;
+        if (mLeaf && mGrass) {
+          const llC = (m, f) => { let q = 0; const d = f.map((v, a2) => v - m.mu[a2]); for (let a2 = 0; a2 < 4; a2++) for (let b2 = 0; b2 < 4; b2++) q += d[a2] * m.Ci[a2 * 4 + b2] * d[b2]; return -0.5 * (q + m.ld); };
+          const sumS = new Float64Array(total + 1), nS = new Int32Array(total + 1);
+          for (let i = 0; i < n; i++) {
+            const l = labels[i];
+            if (!l || l > total || !(topC[l] < (opts.leafColourTop ?? 4.5))) continue;
+            const f = featC(i), d = llC(mLeaf, f) - llC(mGrass, f);
+            sumS[l] += Math.max(-10, Math.min(10, d)); nS[l]++;
+          }
+          let dropped = 0, droppedM2 = 0;
+          const dropL = new Uint8Array(total + 1);
+          for (let l = 1; l <= total; l++) if (nS[l] && sumS[l] / nS[l] < (opts.leafColourCut ?? 0)) { dropL[l] = 1; dropped++; }
+          for (let i = 0; i < n; i++) { const l = labels[i]; if (l && l <= total && dropL[l]) { labels[i] = 0; mask[i] = 0; droppedM2++; } }
+          for (let l = 1; l <= total; l++) if (dropL[l]) aliveAll[l - 1] = 0;
+          footGrass.low_crowns_coloured_like_grass_dropped = dropped;
+          footGrass.low_crowns_coloured_like_grass_m2 = Math.round(droppedM2 * area);
+          footGrass.colour_learnt_from = { pecan_leaf_cells: leafI.length, grass_cells: grassI.length };
+          if (opts.debugColour) opts.debugColour({ sumS, nS, topC, total });   // testing only
+        }
+      }
+    }
+
     // A crown is one piece (the grower: "the segmentation looks terrible").
     // A small bit of a crown lying apart from it (under 3 m² and under a
     // quarter of the crown: a few leaves seen through a gap, a speck left by
@@ -7699,6 +7988,7 @@
         crowns_kept_on_their_own_dot_covering_two_dots: replaceKeptOnOwnDot,
         empty_dots_still_under_canopy: dotsUnderCanopy,
         crowns_cut_between_their_diagonals: diagCells,
+        grass_at_the_foot_of_grown_crowns: footGrass,
         crowns_crossed_by_their_diagonal: onGrid ? crossedOwn / onGrid : null,
       },
       segmentation: {
@@ -7718,6 +8008,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-11b",
+    VERSION: "2026-12-12a",
   };
 })();
