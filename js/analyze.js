@@ -876,6 +876,7 @@
     // In-row step points down the image (south-ish), row step points right.
     if (a[1] > 0) a = [-a[0], -a[1]];
     if (b[0] < 0) b = [-b[0], -b[1]];
+    if (opts0.debug) opts0.debug({ measured: { aLen: len(a), bLen: len(b), nearest, turned, strong: strong.map((f) => [Math.round(len(f.v) * 100) / 100, Math.round(f.s)]).sort((p, q) => p[0] - q[0]).slice(0, 12) } });   // testing only
     return { a, b, nearest };
   }
 
@@ -905,19 +906,29 @@
       const r = design ? spacing[wv] / (design[wv] * 0.3048) : 1;
       const fLo = Math.min(1, r) * 0.97, fHi = Math.max(1, r) * 1.03;
       const at = (f, da) => { const m = m0 * f, an = ang0 + da; return [m * Math.cos(an), m * Math.sin(an)]; };
-      let best = { c: -1, f: 1, da: 0, ph: 0 };
+      let best = { c: -1, f: 1, da: 0, ph: 0 }, atDesign = { c: -1, f: r, da: 0, ph: 0 };
       const deg = Math.PI / 180;
       for (let f = fLo; f <= fHi + 1e-9; f += 0.002) for (let da = -3 * deg; da <= 3 * deg + 1e-12; da += 0.25 * deg) {
         const [c, ph] = coh(at(f, da));
         if (c > best.c) best = { c, f, da, ph };
+        if (design && f >= r / 1.015 && f <= r / 0.985 && c > atDesign.c) atDesign = { c, f, da, ph };
       }
+      // (the grower's design spacing is what was planted - measured on every
+      // field within 1 %. Where the crowns touch along the row the trees
+      // show no clear step and the strongest wave can be a chance one far
+      // from the design (Register: 15.9 ft found for 20 ft planted, cutting
+      // every tree into slices). A spacing over 8 % off the design is taken
+      // only when it is clearly there: a strong wave (0.25 at least) half as
+      // strong again as the best one at the design.)
+      let offDesign = false;
+      if (design && atDesign.c > 0 && Math.abs(r / best.f - 1) > 0.08 && !(best.c >= 0.25 && best.c >= 1.5 * atDesign.c)) { best = atDesign; offDesign = true; }
       const c0 = best;
       for (let f = c0.f - 0.002; f <= c0.f + 0.002 + 1e-9; f += 0.0002) for (let da = c0.da - 0.25 * deg; da <= c0.da + 0.25 * deg + 1e-12; da += 0.025 * deg) {
         const [c, ph] = coh(at(f, da));
         if (c > best.c) best = { c, f, da, ph };
       }
       fitted.push(at(best.f, best.da));
-      info.push({ coherence: best.c, start: coh(k0)[0], phase: best.ph });
+      info.push({ coherence: best.c, start: coh(k0)[0], phase: best.ph, kept_to_design: offDesign });
     }
     const [ku, kv] = fitted;
     const dk = ku[0] * kv[1] - ku[1] * kv[0];
@@ -1697,6 +1708,63 @@
     }
     P = null;
 
+    // Tall sunlit leaves the colour step missed (the grower: "this pecan, one
+    // portion of the canopy was not covered by the segmentation"). Light,
+    // yellow-green sunlit leaves of a pecan can look unlike the rest of the
+    // canopy to the colour step, so a big part of a crown was left out
+    // although the elevation model shows it at tree height. Grass is never
+    // that tall: green, sunlit (at least as bright as the usual sunlit leaf)
+    // canopy standing at least 3 m and over a third of the pecans' usual
+    // height, joined to a crown (within 1 m), is canopy. Dark pixels are not
+    // added (the elevation model drapes over the shaded gaps between crowns).
+    let tallAdded = null, tallPx = null;
+    if (chm && opts.tallLeaves !== false) {
+      const canH = sample(chm, 3, (i) => mask[i] && Number.isFinite(chm[i]));
+      const canY = [];
+      for (let i = 0; i < n; i += 3) if (mask[i]) canY.push((rgba[4 * i] + rgba[4 * i + 1] + rgba[4 * i + 2]) / 3);
+      if (canH.length > 200 && canY.length > 200) {
+        const T = Math.max(3.0, 0.35 * percentile(canH, 75)), sunY = percentile(canY, 35);
+        const cand = new Uint8Array(n);
+        for (let i = 0; i < n; i++) {
+          if (mask[i] || !valid[i] || !(chm[i] >= T)) continue;
+          const R = rgba[4 * i], G = rgba[4 * i + 1], B = rgba[4 * i + 2];
+          if ((R + G + B) / 3 < sunY || 2 * G - R - B < 0) continue;
+          cand[i] = 1;
+        }
+        // (it fills out a crown: joined to a canopy piece of 4 m² at least,
+        // never to a speck - a hedge or a bush at the field edge does not
+        // become a crown of its own)
+        const mcomp = label(mask, w, h), msize = new Int32Array(mcomp.count + 1);
+        for (let i = 0; i < n; i++) if (mcomp.labels[i]) msize[mcomp.labels[i]]++;
+        const bigM = new Uint8Array(n), minPx = Math.round(4.0 / area);
+        for (let i = 0; i < n; i++) if (mcomp.labels[i] && msize[mcomp.labels[i]] >= minPx) bigM[i] = 1;
+        // (touching it: a young tree or a weed standing apart from the crown,
+        // even a metre away, is not part of it)
+        const nearC = dilate(bigM, w, h, Math.max(1.5, 0.35 / pixel));
+        // (and never to a small piece - under 4 m², a young tree as the
+        // colour step sees it: its sunlit top is left as it was, so the young
+        // tree stays a young tree)
+        const smallM = new Uint8Array(n);
+        for (let i = 0; i < n; i++) if (mcomp.labels[i] && !bigM[i]) smallM[i] = 1;
+        const nearS = dilate(smallM, w, h, 0.5 / pixel);
+        const comp = label(cand, w, h);
+        const touchC = new Uint8Array(comp.count + 1), touchS = new Uint8Array(comp.count + 1);
+        for (let i = 0; i < n; i++) if (comp.labels[i]) { if (nearC[i]) touchC[comp.labels[i]] = 1; if (nearS[i]) touchS[comp.labels[i]] = 1; }
+        // (a patch under 1 m² is left as it was: the sunlit top of a young
+        // tree standing near a crown is that small; a crown's missed leaves
+        // that matter are larger)
+        const compPx = new Int32Array(comp.count + 1), minAdd = Math.round(1.0 / area);
+        for (let i = 0; i < n; i++) if (comp.labels[i]) compPx[comp.labels[i]]++;
+        for (let k = 1; k <= comp.count; k++) if (touchS[k] || compPx[k] < minAdd) touchC[k] = 0;
+        let added = 0;
+        tallPx = new Uint8Array(n);
+        for (let i = 0; i < n; i++) if (comp.labels[i] && touchC[comp.labels[i]]) { mask[i] = 1; tallPx[i] = 1; added++; }
+        if (added) mask = fillSmallHoles(mask, w, h, Math.round(1.0 / area));
+        tallAdded = { added_m2: Math.round(added * area), height_from_m: Math.round(T * 10) / 10 };
+        if (opts.debugTallPx) opts.debugTallPx(tallPx, Uint8Array.from(mask));   // testing only
+      }
+    }
+
     let shadowRemoved = 0;
     const trimmedAway = new Uint8Array(n);
     if (opts.removeShadow !== false) {
@@ -1915,6 +1983,25 @@
     const tops = kept.slice();
     for (let c = 1; c <= comp.count; c++) if (!seeded[c] && bestAt[c] >= 0) { tops.push(bestAt[c]); markers[bestAt[c]] = tops.length; }
     let labels = watershed(score, markers, mask, w, h);
+    // (leaves added for their height only complete a crown the colour step
+    // found: a "crown" made of them (4 in 5 of its pixels, or less than
+    // 2 m² of its own besides) - the elevation model can read
+    // tree height over grass beside a big tree, or over a hedge at the field
+    // edge - is no pecan, and those added pixels go back out)
+    if (tallPx && tallAdded) {
+      const totL = new Int32Array(tops.length + 1), addL = new Int32Array(tops.length + 1);
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (l) { totL[l]++; if (tallPx[i]) addL[l]++; } }
+      let back = 0, crownsB = 0;
+      const own2 = Math.round(2.0 / area), gone = new Uint8Array(tops.length + 1);
+      for (let l = 1; l <= tops.length; l++) if (addL[l] && (addL[l] >= 0.8 * totL[l] || totL[l] - addL[l] < own2)) { gone[l] = 1; crownsB++; }
+      if (crownsB) for (let i = 0; i < n; i++) {
+        const l = labels[i];
+        if (l && tallPx[i] && gone[l]) { labels[i] = 0; mask[i] = 0; back++; }
+      }
+      tallAdded.not_a_crown_of_their_own_m2 = Math.round(back * area);
+      tallAdded.pieces_taken_back = crownsB;
+      tallAdded.added_m2 = Math.max(0, tallAdded.added_m2 - tallAdded.not_a_crown_of_their_own_m2);
+    }
 
     // Crown table.
     const pts = tops.map((i) => [((i % w) + 0.5) * pixel, (h - ((i / w) | 0) - 0.5) * pixel]);
@@ -2570,7 +2657,9 @@
       const lumaAt = (i) => 0.299 * rgba[4 * i] + 0.587 * rgba[4 * i + 1] + 0.114 * rgba[4 * i + 2];
       // Green of sunlit pecan leaves in this image (lower quartile).
       const leaves = [];
-      for (let i = 0; i < n; i += 7) if (mask[i] && lumaAt(i) >= thresholds.darkY) leaves.push(exgAt(i));
+      // (from the canopy the colour step found: the sunlit leaves added for
+      // their height do not move this yardstick)
+      for (let i = 0; i < n; i += 7) if (mask[i] && !(tallPx && tallPx[i] && opts.leafGreenOwn !== false) && lumaAt(i) >= thresholds.darkY) leaves.push(exgAt(i));
       const leafGreen = leaves.length ? percentile(leaves, 25) : 0.1;
       const cand = new Uint8Array(n);
       for (let i = 0; i < n; i++) cand[i] = small[i] && valid[i] && !mask[i] && !labels[i] && !trimmedAway[i] ? 1 : 0;
@@ -2973,7 +3062,11 @@
       check.between = searchedBetween.filter(([p, q]) => closed(p, q)).length;
       check.betweenFound = [...betweenPicks.values()].filter((b2) => !inRun(b2) && closed(b2.p, b2.q)).length;
       const rateOn = check.onFound / Math.max(1, check.on), rateBetween = check.betweenFound / Math.max(1, check.between);
-      gridSearch = { ...check, gridOk, runs: runs.length, counted: gridOk && check.between >= 10 && check.onFound >= 3 && rateBetween <= 0.25 * rateOn, added: 0 };
+      // (a small field has few places between two trees to check: there one
+      // weed between them, against many young trees on the places, does not
+      // make the young trees weeds)
+      const fewWeeds = check.betweenFound <= 1 && check.onFound >= 8 && check.betweenFound <= 0.1 * check.onFound;
+      gridSearch = { ...check, gridOk, runs: runs.length, counted: gridOk && check.onFound >= 3 && ((check.between >= 10 && rateBetween <= 0.25 * rateOn) || fewWeeds), added: 0 };
       if (gridSearch.counted) {
         const taken = new Set(occupied);
         const commit = (pos2, pick) => {
@@ -3685,7 +3778,8 @@
             leafWalk.onRows += walk(list, 0, candsL, findLeafy, 0.15, "leaf", cfgL);
             if (walkNo % 2) leafWalk.inAlleys += 2 * walk(list, 0.5 * rowSp, null, findLeafy, 0.15, "leaf", cfgL);
           }
-          leafWalk.counted = leafWalk.onRows >= 3 && leafWalk.inAlleys <= 0.15 * leafWalk.onRows + 1;
+          // (a small field: two finds on the rows and none at all in the alleys)
+          leafWalk.counted = (leafWalk.onRows >= 3 && leafWalk.inAlleys <= 0.15 * leafWalk.onRows + 1) || (leafWalk.onRows >= 2 && leafWalk.inAlleys === 0);
           // With the DSM: a young pecan stands up (0.4 to 4 m), weeds lie low,
           // and over 4 m it is the edge of a big tree. Where many of the finds
           // stand up (30 %), the walk is trusted (small young trees the DSM
@@ -4959,8 +5053,39 @@
         const v = valsH.subarray(offH[l], offH[l + 1]).sort();
         topH[l] = v[Math.floor(0.95 * (v.length - 1))];
       }
+      // (the ground around each crown, 0.4 to 1.2 m outside it: its median
+      // height in the elevation model)
+      const ringMedian = () => {
+        const r0 = Math.max(1, Math.round(0.4 / pixel)), r1 = Math.max(r0 + 1, Math.round(1.2 / pixel));
+        const src = new Int32Array(n), dist = new Uint16Array(n).fill(65535), qq = new Int32Array(n);
+        let qh = 0, qt = 0;
+        for (let i = 0; i < n; i++) if (labels[i] && labels[i] <= total) { src[i] = labels[i]; dist[i] = 0; qq[qt++] = i; }
+        while (qh < qt) {
+          const u = qq[qh++], d = dist[u] + 1;
+          if (d > r1) continue;
+          const x = u % w;
+          for (const v of [x > 0 ? u - 1 : -1, x < w - 1 ? u + 1 : -1, u - w, u + w]) {
+            if (v < 0 || v >= n || dist[v] <= d || labels[v] || !valid[v]) continue;
+            dist[v] = d; src[v] = src[u]; qq[qt++] = v;
+          }
+        }
+        const ringN = new Int32Array(total + 1);
+        for (let i = 0; i < n; i++) if (!labels[i] && dist[i] >= r0 && dist[i] <= r1 && src[i] && Number.isFinite(chm[i])) ringN[src[i]]++;
+        const ringOff = new Int32Array(total + 2);
+        for (let l = 1; l <= total; l++) ringOff[l + 1] = ringOff[l] + ringN[l];
+        const ringV = new Float32Array(ringOff[total + 1]), ringF = ringOff.slice();
+        for (let i = 0; i < n; i++) if (!labels[i] && dist[i] >= r0 && dist[i] <= r1 && src[i] && Number.isFinite(chm[i])) ringV[ringF[src[i]]++] = chm[i];
+        const at = new Float32Array(total + 1).fill(NaN);
+        for (let l = 1; l <= total; l++) {
+          if (ringN[l] < 8) continue;
+          const v = ringV.subarray(ringOff[l], ringOff[l + 1]).sort();
+          at[l] = v[Math.floor(0.5 * (v.length - 1))];
+        }
+        return at;
+      };
       const keepR = 0.2 * inRow, hitL = new Uint8Array(total + 1);
       let removedF = 0;
+      const cutIdx = [];
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         const i = y * w + x, l = labels[i];
         if (!l || l > total) continue;
@@ -4970,7 +5095,33 @@
         if (!Number.isFinite(v) || v >= Math.max(1.5, frac * tp)) continue;
         const tt = pts[l - 1];
         if (tt && Math.hypot((x + 0.5) * pixel - tt[0], (h - y - 0.5) * pixel - tt[1]) < keepR) continue;
-        labels[i] = 0; mask[i] = 0; removedF++; hitL[l] = 1;
+        labels[i] = 0; mask[i] = 0; removedF++; hitL[l] = 1; cutIdx.push(i, l);
+      }
+      // (low branches on mowed ground: in a field mowed under the trees
+      // (the ground 0.4 to 1.2 m outside the trimmed crowns reads 0.5 m or
+      // more at no more than one tree in ten) the elevation model is not
+      // smeared over grass beside the crowns, so a crown on mowed ground
+      // (under 0.3 m) gets back its low branches - the canopy taken off
+      // above that ground + 0.8 m; only canopy at ground level stays out.
+      // In a grassy field (Harpe North and South, Peters) the cut stays.)
+      footGrass.field_trees_in_grass_share = null;
+      footGrass.low_branches_on_mowed_ground_kept_m2 = 0;
+      if (opts.footRing !== false && cutIdx.length) {
+        const groundAt = ringMedian();
+        let nG = 0, nGrass = 0;
+        for (let l = 1; l <= total; l++) if (topH[l] >= minTop && Number.isFinite(groundAt[l])) { nG++; if (groundAt[l] >= 0.5) nGrass++; }
+        const share = nG ? nGrass / nG : 1;
+        footGrass.field_trees_in_grass_share = Math.round(share * 1000) / 1000;
+        if (nG >= 20 && share <= (opts.footMowedShare ?? 0.10)) {
+          let back = 0;
+          for (let k = 0; k < cutIdx.length; k += 2) {
+            const i = cutIdx[k], l = cutIdx[k + 1], g = groundAt[l];
+            if (!(g < (opts.footMowed ?? 0.3)) || !(chm[i] >= Math.max(0, g) + 0.8) || labels[i]) continue;
+            labels[i] = l; mask[i] = 1; back++;
+          }
+          removedF -= back;
+          footGrass.low_branches_on_mowed_ground_kept_m2 = Math.round(back * area);
+        }
       }
       footGrass.removed_m2 = Math.round(removedF * area);
       for (let l = 1; l <= total; l++) footGrass.crowns += hitL[l];
@@ -5288,6 +5439,83 @@
     // Crowns below 2 m² are not shown, so they take no part in the colours
     // (young trees on their planting position excepted).
     for (let t = 0; t < total; t++) if (area2[t + 1] * area < 2.0 && !young[t]) aliveAll[t] = 0;
+    // A scrap of canopy along the edge of the image (the grower: "this is
+    // not on the lines of the rows, remove it"): a small piece (under 0.3 of
+    // the usual crown) lying mostly (45 % or more) within 1 m of the image
+    // edge is the edge of a tree standing outside the image, or grass and
+    // bush at the edge, not a pecan on its planting place.
+    const edgeScraps = { crowns: 0, m2: 0 };
+    if (opts.edgeScraps !== false) {
+      const inImg = new Uint8Array(n);
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) inImg[y * w + x] = valid[y * w + x];
+      const dE = edt(inImg, w, h), r1 = 1.0 / pixel, r0 = 0.25 / pixel;
+      const nearE = new Int32Array(total + 1), touchE = new Uint8Array(total + 1);
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (!l || l > total) continue; if (dE[i] <= r1) nearE[l]++; if (dE[i] <= r0) touchE[l] = 1; }
+      const areasE = [];
+      for (let t = 0; t < total; t++) if (aliveAll[t] && area2[t + 1]) areasE.push(area2[t + 1]);
+      const medE = areasE.length ? percentile(areasE, 50) : 0;
+      const goneE = new Uint8Array(total + 1);
+      // (a piece hanging on the photo edge - a quarter of it within 1 m of
+      // the edge, under 45 % of a usual crown - is a hedge, a bush or grass
+      // at the field border, or a tree mostly outside the photo: not counted.
+      // A small plant (under 5 m²) standing on its own planting dot, within
+      // 1 m of it, stays: a young pecan at the end of its row.)
+      const cxE = new Float64Array(total + 1), cyE = new Float64Array(total + 1), nE = new Int32Array(total + 1);
+      for (let i = 0; i < n; i++) { const l = labels[i]; if (!l || l > total || !touchE[l]) continue; cxE[l] += (i % w) + 0.5; cyE[l] += ((i / w) | 0) + 0.5; nE[l]++; }
+      const onOwnDot = (t) => {
+        const l = t + 1;
+        if (!pos[t] || !latticeInfo || !phaseAt || !nE[l] || area2[l] * area >= 5) return false;
+        let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+        for (let it = 0; it < 2; it++) { const uu = pos[t][0] + ph[0], vv = pos[t][1] + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+        return Math.hypot((cxE[l] / nE[l]) * pixel - xy[0], (h - cyE[l] / nE[l]) * pixel - xy[1]) <= 1.0;
+      };
+      // (where its middle stands against its planting place: across the row
+      // and along it)
+      const offPlace = (t) => {
+        const l = t + 1;
+        if (!latticeInfo || !phaseAt || !nE[l]) return null;
+        const c = [(cxE[l] / nE[l]) * pixel, (h - cyE[l] / nE[l]) * pixel];
+        let p, q;
+        if (pos[t]) [p, q] = pos[t];
+        else {
+          const Ig = inv2(a, b), ph = phaseAt(c[0], c[1]);
+          p = Math.round(Ig[0][0] * c[0] + Ig[0][1] * c[1] - ph[0]); q = Math.round(Ig[1][0] * c[0] + Ig[1][1] * c[1] - ph[1]);
+        }
+        let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+        for (let it = 0; it < 2; it++) { const uu = p + ph[0], vv = q + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+        const la = len(a), ah = [a[0] / la, a[1] / la], dx = c[0] - xy[0], dy = c[1] - xy[1];
+        return { along: dx * ah[0] + dy * ah[1], across: -dx * ah[1] + dy * ah[0] };
+      };
+      for (let t = 0; t < total; t++) {
+        const l = t + 1;
+        if (!aliveAll[t] || !area2[l] || !touchE[l]) continue;
+        if (nearE[l] < (opts.edgeNearShare ?? 0.25) * area2[l] || area2[l] >= (opts.edgeSizeShare ?? 0.45) * medE) continue;
+        // (the narrow band - nearly half of it within 1 m of the edge, under
+        // 30 % of a usual crown - is always a scrap. Past it, a piece of a
+        // tree cut by the photo edge stands on its row line; only a piece
+        // off its row line (over 1 m across) or a small one (under 20 % of a
+        // usual crown) over 1.75 m from its planting dot is edge vegetation.)
+        const narrow = nearE[l] >= 0.45 * area2[l] && area2[l] < 0.3 * medE;
+        if (!narrow) {
+          if (onOwnDot(t)) continue;
+          const o = offPlace(t);
+          if (!o) continue;
+          const offRow = Math.abs(o.across) > 1.0, between = area2[l] < 0.2 * medE && Math.hypot(o.along, o.across) > 1.75;
+          if (opts.debugEdge) opts.debugEdge({ t, m2: area2[l] * area, near: nearE[l] / area2[l], size: area2[l] / medE, along: o.along, across: o.across, pos: pos[t], offRow, between });   // testing only
+          if (!offRow && !between) continue;
+        }
+        aliveAll[t] = 0;
+        if (t < count) alive[t] = 0;
+        goneE[l] = 1;
+        edgeScraps.crowns++;
+        edgeScraps.m2 += area2[l] * area;
+      }
+      if (edgeScraps.crowns) {
+        for (let i = 0; i < n; i++) if (goneE[labels[i]]) { labels[i] = 0; mask[i] = 0; }
+        for (let l = 1; l <= total; l++) if (goneE[l]) area2[l] = 0;
+      }
+      edgeScraps.m2 = Math.round(edgeScraps.m2 * 10) / 10;
+    }
     // The middle of each crown (centre of its outline): the diagonal lines
     // run through it. Where the centre falls outside the crown (a bent
     // shape), the treetop is used.
@@ -5550,6 +5778,112 @@
     const dir = [vector[0] / stepM, vector[1] / stepM];
     let normal = [-dir[1], dir[0]];
     if (normal[0] < 0) normal = [-normal[0], -normal[1]];
+    // A young tree stands on the planted strip of its row (the grower: "the
+    // red one is out of row", "pecan which not planted on lines, please
+    // never count"). Across the row at each small young crown the ground
+    // shows the bare planted strip the trees stand on, the grass beside it
+    // and, on an outside row, perhaps a sand road. A small "young" crown
+    // standing outside the strip of its row line (in the grass verge, the
+    // alley or by the road) is grass or a weed, not a pecan: left out. Where
+    // the strip does not show clearly (weedy or grassed strips, canopy over
+    // it) nothing is decided here.
+    const youngOffStrip = { over_1m_off_the_line_checked: 0, dropped: 0, dropped_m2: 0, no_clear_strip: 0 };
+    if (latticeInfo && phaseAt && opts.youngInStrip !== false) {
+      const Ig = inv2(a, b), la = len(a), ah = [a[0] / la, a[1] / la], pv = [-ah[1], ah[0]];
+      const spotAt = (p, q) => {
+        let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
+        for (let it = 0; it < 2; it++) { const uu = p + ph[0], vv = q + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+        return xy;
+      };
+      const exgOf = (i) => { const R = rgba[4 * i], G = rgba[4 * i + 1], B = rgba[4 * i + 2]; return (2 * G - R - B) / (R + G + B + 1); };
+      const binW = 0.25, half = 6.0, nb = Math.round((2 * half) / binW), alongW = 2.5;
+      const expect = ((2 * alongW) / pixel) * (binW / pixel);
+      const maxM2 = opts.youngStripMaxM2 ?? 10, gapMax = 2, near0 = Math.round(1.5 / binW);
+      const tot = new Int32Array(nb), bare = new Int32Array(nb), state = new Int8Array(nb);
+      let droppedPx = 0;
+      for (let t = 0; t < total; t++) {
+        if (!aliveAll[t] || !young[t] || !pts[t] || !(area2[t + 1] * area < maxM2)) continue;
+        // (its middle: the mean of its own pixels near its top)
+        const Rc = Math.ceil(5.0 / pixel), tc = Math.floor(pts[t][0] / pixel), tr = h - 1 - Math.floor(pts[t][1] / pixel);
+        let sxp = 0, syp = 0, np = 0;
+        for (let yy = Math.max(0, tr - Rc); yy <= Math.min(h - 1, tr + Rc); yy++) for (let xx = Math.max(0, tc - Rc); xx <= Math.min(w - 1, tc + Rc); xx++) {
+          if (labels[yy * w + xx] !== t + 1) continue;
+          sxp += (xx + 0.5) * pixel; syp += (h - yy - 0.5) * pixel; np++;
+        }
+        if (!np) continue;
+        const c = [sxp / np, syp / np];
+        let spot;
+        if (pos[t]) spot = spotAt(pos[t][0], pos[t][1]);
+        else {
+          const ph = phaseAt(c[0], c[1]);
+          spot = spotAt(Math.round(Ig[0][0] * c[0] + Ig[0][1] * c[1] - ph[0]), Math.round(Ig[1][0] * c[0] + Ig[1][1] * c[1] - ph[1]));
+        }
+        if (!spot) continue;
+        const uc = (c[0] - spot[0]) * ah[0] + (c[1] - spot[1]) * ah[1];
+        const vc = (c[0] - spot[0]) * pv[0] + (c[1] - spot[1]) * pv[1];
+        // (on its row line - within 1 m of it across the row - it stays)
+        if (Math.abs(vc) <= (opts.youngLineTol ?? 1.0)) continue;
+        // (the ground across the row: bare share in 0.25 m bands, 6 m to
+        // either side of the row line, over 2.5 m either way along the row;
+        // canopy is not ground and leaves its band unknown)
+        tot.fill(0); bare.fill(0);
+        const mx = spot[0] + uc * ah[0], my = spot[1] + uc * ah[1];
+        const Rw = Math.ceil(Math.hypot(alongW, half) / pixel), mc = Math.floor(mx / pixel), mr = h - 1 - Math.floor(my / pixel);
+        for (let yy = Math.max(0, mr - Rw); yy <= Math.min(h - 1, mr + Rw); yy++) for (let xx = Math.max(0, mc - Rw); xx <= Math.min(w - 1, mc + Rw); xx++) {
+          const i = yy * w + xx;
+          if (!valid[i] || labels[i]) continue;
+          const dx = (xx + 0.5) * pixel - mx, dy = (h - yy - 0.5) * pixel - my;
+          if (Math.abs(dx * ah[0] + dy * ah[1]) > alongW) continue;
+          const v = dx * pv[0] + dy * pv[1];
+          if (v <= -half || v >= half) continue;
+          const k = Math.floor((v + half) / binW);
+          tot[k]++;
+          if (exgOf(i) < 0.06) bare[k]++;
+        }
+        for (let k = 0; k < nb; k++) state[k] = tot[k] < 0.25 * expect ? -1 : bare[k] >= 0.5 * tot[k] ? 1 : 0;
+        youngOffStrip.over_1m_off_the_line_checked++;
+        // (the strip: the bare bands on the row line, or the nearest within
+        // 1.5 m of it, and on outward while bare or unknown; a weed clump of
+        // up to half a metre inside the strip does not end it)
+        const k0 = Math.floor(half / binW);
+        let ks = -1;
+        for (let d = 0; d <= near0 && ks < 0; d++) {
+          if (k0 - d >= 0 && state[k0 - d] === 1) ks = k0 - d;
+          else if (k0 + d < nb && state[k0 + d] === 1) ks = k0 + d;
+        }
+        if (ks < 0) { youngOffStrip.no_clear_strip++; continue; }
+        const grow = (dir) => {
+          let k = ks, last = ks;
+          for (;;) {
+            let j = k + dir, gap = 0;
+            while (j >= 0 && j < nb && state[j] === 0 && gap < gapMax + 1) { gap++; j += dir; }
+            if (j < 0 || j >= nb || gap > gapMax || state[j] === 0) return last;
+            k = j; last = j;
+          }
+        };
+        const kL = grow(-1), kR = grow(1);
+        let bareBins = 0;
+        for (let k = kL; k <= kR; k++) if (state[k] === 1) bareBins++;
+        if (bareBins * binW < 1.5) { youngOffStrip.no_clear_strip++; continue; }
+        const vL = kL * binW - half, vR = (kR + 1) * binW - half;
+        if (vc >= vL - 0.3 && vc <= vR + 0.3) continue;
+        // (and it stands in grass: at least half of the ground bands within
+        // 0.75 m of it across the row are grass, not bare - a young tree on
+        // bare ground past a weed clump in a wide strip stays)
+        {
+          const kc = Math.floor((vc + half) / binW);
+          let known = 0, grassB = 0;
+          for (let j = Math.max(0, kc - 3); j <= Math.min(nb - 1, kc + 3); j++) if (state[j] >= 0) { known++; if (state[j] === 0) grassB++; }
+          if (!(known >= 3 && grassB >= 0.5 * known)) continue;
+        }
+        if (opts.debugYoungDot) opts.debugYoungDot({ t, top: c, spot, dmin: vc < vL ? vc - vL : vc - vR, m2: area2[t + 1] * area, strip: [vL, vR], vc });   // testing only
+        aliveAll[t] = 0; alive[t] = 0; youngOffStrip.dropped++;
+        for (let i = 0; i < n; i++) if (labels[i] === t + 1) { labels[i] = 0; mask[i] = 0; droppedPx++; }
+        area2[t + 1] = 0;
+      }
+      youngOffStrip.dropped_m2 = Math.round(droppedPx * area * 10) / 10;
+    }
+
     // Numbering from the planting grid (D01 / D02 stay at the same corner).
     // Each crown's diagonal comes from its PLANTING POSITION (row, place in
     // the row): a diagonal runs on through a place where a tree is missing
@@ -7989,6 +8323,9 @@
         empty_dots_still_under_canopy: dotsUnderCanopy,
         crowns_cut_between_their_diagonals: diagCells,
         grass_at_the_foot_of_grown_crowns: footGrass,
+        scraps_at_the_image_edge_not_counted: edgeScraps,
+        tall_sunlit_leaves_added: tallAdded,
+        young_off_the_planted_strip_not_counted: youngOffStrip,
         crowns_crossed_by_their_diagonal: onGrid ? crossedOwn / onGrid : null,
       },
       segmentation: {
@@ -8008,6 +8345,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-12a",
+    VERSION: "2026-12-12b",
   };
 })();

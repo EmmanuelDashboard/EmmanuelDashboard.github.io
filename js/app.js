@@ -1831,8 +1831,16 @@
         if (fg.grass_around_young_crowns_m2) gp.push(`${fmtArea(fg.grass_around_young_crowns_m2)} of grass around ${fmtInt(fg.young_crowns_trimmed_to_their_crown)} young or small tree${fg.young_crowns_trimmed_to_their_crown === 1 ? "" : "s"} (a young pecan is a compact crown on its row line)`);
         if (fg.crowns_not_above_the_grass_dropped) gp.push(`${fmtInt(fg.crowns_not_above_the_grass_dropped)} patch${fg.crowns_not_above_the_grass_dropped === 1 ? "" : "es"} of tall grass not counted as a pecan (it stands nowhere above the grass)`);
         const sk = fg.saplings_kept_on_their_planting_place_grass_beside_dropped;
-        items.push([true, `Pecans only, no grass: pecan is planted on the row lines and stands above the grass, so grass and weeds the colour step took for leaves were left out of the canopy using the DSM: ${gp.join("; ")}.${sk ? ` ${fmtInt(sk)} sapling${sk === 1 ? "" : "s"} on ${sk === 1 ? "its" : "their"} planting place ${sk === 1 ? "was" : "were"} kept, the grass patch beside ${sk === 1 ? "it" : "them"} left out.` : ""}`, ""]);
+        items.push([true, `Pecans only, no grass: pecan is planted on the row lines and stands above the grass, so grass and weeds the colour step took for leaves were left out of the canopy using the DSM: ${gp.join("; ")}.${sk ? ` ${fmtInt(sk)} sapling${sk === 1 ? "" : "s"} on ${sk === 1 ? "its" : "their"} planting place ${sk === 1 ? "was" : "were"} kept, the grass patch beside ${sk === 1 ? "it" : "them"} left out.` : ""}${fg.low_branches_on_mowed_ground_kept_m2 ? ` The ground under the trees is mowed, so the low branches of the crowns (${fmtArea(fg.low_branches_on_mowed_ground_kept_m2)}) were kept.` : ""}`, ""]);
       }
+      const tl = ds.tall_sunlit_leaves_added;
+      if (tl && tl.added_m2) items.push([true, `Full crowns: sunlit leaves the colour step missed, but which the DSM shows at tree height (${fmt1(tl.height_from_m * FT_PER_M)} ft or more, far above any grass), were added to their crowns (${fmtArea(tl.added_m2)}).`, ""]);
+      const yo = ds.young_off_the_planted_strip_not_counted;
+      if (yo && yo.dropped) items.push([true, `Young trees only on their row: ${fmtInt(yo.dropped)} young-looking patch${yo.dropped === 1 ? "" : "es"} standing in the grass off the planted strip, more than 1 m off the row line, ${yo.dropped === 1 ? "is" : "are"} not counted (${fmtArea(yo.dropped_m2)}).`, ""]);
+      const es = ds.scraps_at_the_image_edge_not_counted;
+      if (es && es.crowns) items.push([true, `${fmtInt(es.crowns)} scrap${es.crowns === 1 ? "" : "s"} of canopy at the image edge (a tree mostly outside the photo, not on a row line inside it) not counted (${fmtArea(es.m2)}).`, ""]);
+      const lf = ds.lattice_fit;
+      if (Array.isArray(lf) && lf[0] && lf[0].kept_to_design && Array.isArray(ds.design_ft)) items.push([true, `Planting grid held to the design spacing (${fmt1(ds.design_ft[0])} ft along the rows): the crowns touch along the rows, so the photo shows no clear tree-to-tree step of its own.`, ""]);
     }
     {
       const nud = ds.straight_lines_bent_to_reach_a_crown ?? ds.straight_lines_nudged_half_a_metre_to_reach_a_crown, steps = ds.straight_lines_step_over_in_rows_planted_shifted;
