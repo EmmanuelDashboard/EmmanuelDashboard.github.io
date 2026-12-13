@@ -5486,6 +5486,27 @@
         const la = len(a), ah = [a[0] / la, a[1] / la], dx = c[0] - xy[0], dy = c[1] - xy[1];
         return { along: dx * ah[0] + dy * ah[1], across: -dx * ah[1] + dy * ah[0] };
       };
+      // (a piece cut out of a neighbour's crown only because a planting dot
+      // lies under it, with that dot within 1.5 m of the photo edge, is the
+      // rim of the neighbour's crown or the bushes at the field border: a
+      // tree planted there would stand mostly outside the photo. The grower,
+      // Folkert North R9 P21: "this is out of row, look like bushes, should
+      // be removed". A tree at the end of its row cut by the photo edge has
+      // its dot further in and stays.)
+      edgeScraps.cut_pieces_with_their_dot_at_the_photo_edge = 0;
+      for (let t = count; t < total; t++) {
+        const l = t + 1, ex = extra[t - count];
+        if (opts.edgeHidden === false || !aliveAll[t] || !area2[l] || !ex || !ex.hidden || !ex.spot) continue;
+        const X = Math.floor(ex.spot[0] / pixel), Y = Math.floor(h - ex.spot[1] / pixel);
+        const dS = X >= 0 && Y >= 0 && X < w && Y < h ? dE[Y * w + X] * pixel : 0;
+        if (dS > (opts.edgeHiddenM ?? 1.5)) continue;
+        if (opts.debugEdge) opts.debugEdge({ t, hiddenAtEdge: true, dot_from_edge_m: dS, m2: area2[l] * area, pos: pos[t] });   // testing only
+        aliveAll[t] = 0;
+        goneE[l] = 1;
+        edgeScraps.crowns++;
+        edgeScraps.cut_pieces_with_their_dot_at_the_photo_edge++;
+        edgeScraps.m2 += area2[l] * area;
+      }
       for (let t = 0; t < total; t++) {
         const l = t + 1;
         if (!aliveAll[t] || !area2[l] || !touchE[l]) continue;
@@ -8345,6 +8366,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-12b",
+    VERSION: "2026-12-12c",
   };
 })();
