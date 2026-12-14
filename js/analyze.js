@@ -5477,6 +5477,17 @@
         const b = bigOf.get(L);
         if (b === undefined || compSize[b] < qt) bigOf.set(L, k);
       }
+      // (the crown is the part under its own top, even when it is not the
+      // biggest: Folkert South R10 P9, a young pecan on its place, lost its
+      // plant and kept a strip of the hedge 7 m away)
+      if (opts.specksByTop !== false) {
+        for (let L = 1; L <= total; L++) {
+          const tp = knots[L - 1];
+          if (!tp || !bigOf.has(L)) continue;
+          const X = Math.floor(tp[0] / pixel), Y = Math.floor(h - tp[1] / pixel);
+          if (X >= 0 && Y >= 0 && X < w && Y < h && labels[Y * w + X] === L) bigOf.set(L, comp[Y * w + X]);
+        }
+      }
       const lim3 = 3 / area, lim1 = 1 / area;
       const smallK = new Set();
       for (let k = 0; k < compSize.length; k++) {
@@ -5565,9 +5576,12 @@
         // (a part standing on the tree's own planting place, within 0.5 m of
         // it, is kept too: a young pecan replanted there)
         const keepK = new Set([own]);
+        let placeXY = null, droppedPx = 0, allPx = 0;
+        for (const k of ks) allPx += cEnd[k] - cStart[k];
         if (pos[L - 1] && latticeInfo && phaseAt) {
           let ph = [latticeInfo[0].phase, latticeInfo[1].phase], xy = null;
           for (let it = 0; it < 2; it++) { const uu = pos[L - 1][0] + ph[0], vv = pos[L - 1][1] + ph[1]; xy = [uu * a[0] + vv * b[0], uu * a[1] + vv * b[1]]; ph = phaseAt(xy[0], xy[1]); }
+          placeXY = xy;
           const X = xy[0] / pixel - 0.5, Y = h - xy[1] / pixel - 0.5, r2 = (0.5 / pixel) ** 2;
           let best = r2, kb = -1;
           for (const k of ks) for (let j = cStart[k]; j < cEnd[k]; j++) {
@@ -5588,11 +5602,16 @@
           for (let j = cStart[k]; j < cEnd[k]; j++) { const u = order[j]; win[(((u / w) | 0) - y0) * ww + (u % w) - x0] = 0; }
           const d = edt(win, ww, wh);
           let keep = false;
+          // (canopy between two crowns of its own row; a part apart from its
+          // tree lying against a crown of the next row is out at the edge of
+          // the row, in the alley - the grower: "out of row = bushes, never
+          // count it")
+          const sameRow = (l2) => opts.apartSameRow === false || l2 > total || !pos[l2 - 1] || !pos[L - 1] || pos[l2 - 1][1] === pos[L - 1][1];
           for (let yy = 0; yy < wh && !keep; yy++) for (let xx = 0; xx < ww; xx++) {
             const i = (yy + y0) * w + xx + x0, l2 = labels[i];
             if (!l2) continue;
             const dd = d[yy * ww + xx];
-            if ((l2 === L && keepK.has(comp[i]) && dd <= gapPx) || (l2 !== L && dd <= otherPx)) { keep = true; break; }
+            if ((l2 === L && keepK.has(comp[i]) && dd <= gapPx) || (l2 !== L && dd <= otherPx && sameRow(l2))) { keep = true; break; }
           }
           if (keep) continue;
           for (let j = cStart[k]; j < cEnd[k]; j++) {
@@ -5602,9 +5621,19 @@
           }
           apart.parts++;
           apart.m2 += (cEnd[k] - cStart[k]) * area;
-          if (opts.debugApart) opts.debugApart({ L, t: L - 1, late: !!book, m2: (cEnd[k] - cStart[k]) * area, own_m2: (cEnd[own] - cStart[own]) * area, pos: pos[L - 1], top: tp, x: (order[cStart[k]] % w) * pixel, y: (h - ((order[cStart[k]] / w) | 0)) * pixel });   // testing only
-          // (what is left under 2 m² is not shown, as any crown that small)
-          if (book && book.area2[L] * area < 2.0 && !young[L - 1]) { aliveAll[L - 1] = 0; if (L - 1 < count) alive[L - 1] = 0; }
+          droppedPx += cEnd[k] - cStart[k];
+          if (opts.debugApart) opts.debugApart({ L, t: L - 1, late: !!book, m2: (cEnd[k] - cStart[k]) * area, own_m2: (cEnd[own] - cStart[own]) * area, pos: pos[L - 1], top: tp, place: placeXY, x: (order[cStart[k]] % w) * pixel, y: (h - ((order[cStart[k]] / w) | 0)) * pixel });   // testing only
+        }
+        if (!droppedPx) continue;
+        // (what is left is small: a young pecan standing on its own planting
+        // place - its top within a quarter of the tree spacing of it, at
+        // most 2 m - whose outline had run out over the grass beside it
+        // (Peters R5 P12): it stays, as a young tree; anything else under
+        // 2 m² is not shown, as any crown that small)
+        const leftM2 = (allPx - droppedPx) * area;
+        if (leftM2 < 2.0 && !young[L - 1]) {
+          if (opts.youngLeftOnPlace !== false && placeXY && tp && leftM2 >= 0.25 && Math.hypot(tp[0] - placeXY[0], tp[1] - placeXY[1]) <= Math.min(2.0, 0.25 * len(a))) { young[L - 1] = 1; apart.young_left_on_their_place = (apart.young_left_on_their_place || 0) + 1; }
+          else if (book) { aliveAll[L - 1] = 0; if (L - 1 < count) alive[L - 1] = 0; }
         }
       }
     };
@@ -5882,6 +5911,7 @@
         notPecan.alone_in_the_grass_m2 = 0;
         notPecan.part_of_the_tree_at_its_place = 0;
         const into = new Int32Array(total + 1);
+        if (opts.debugSnap) opts.debugSnap("4 before alley join", labels, w, h, pixel);   // testing only
         if (inAlley.length || besidePlace.length) {
           const isA = new Uint8Array(total + 1);
           for (const t of inAlley) isA[t + 1] = 1;
@@ -5962,6 +5992,171 @@
     }
     if (opts.apartParts !== false) dropApart({ area2, sumCX, sumCY });
     apart.m2 = Math.round(apart.m2 * 10) / 10;
+
+    // A bush beside the tree (the grower, Folkert South R11 P9 and R12 P7:
+    // "remove the bush", "out of row = bushes, never count it"). A piece of
+    // a crown hanging on it by a neck under 1 m wide (or lying apart, within
+    // 1 m of it) with open ground between it and the tree's top is no branch
+    // of that tree when it lies out in the alley (its middle over 0.3 of the
+    // row spacing off the row line, and farther out than the crown's body)
+    // or is low (under half the height of the crown's body): it is a bush or
+    // weeds beside the tree and is left out. (A piece lying apart that
+    // touches another crown goes only past 1 m of open ground.)
+    const bushSide = { pieces: 0, m2: 0 };
+    if (opts.bushBeside !== false && latticeInfo && phaseAt) {
+      const Iv = inv2(a, b);
+      const offRow = (xm, ym, q) => { const ph = phaseAt(xm, ym); return Math.abs(Iv[1][0] * xm + Iv[1][1] * ym - ph[1] - q); };
+      const rN = Math.max(2, (opts.bushNeckM ?? 0.5) / pixel), alleyS = opts.bushAlleyShare ?? 0.3, lowS = opts.bushLowShare ?? 0.5;
+      const groundMin = Math.max(0.5, 2 * pixel), minPx = 0.5 / area, near1 = Math.max(2, 1.0 / pixel);
+      const bx = new Int32Array((total + 1) * 4);
+      for (let l = 1; l <= total; l++) { bx[l * 4] = w; bx[l * 4 + 1] = h; bx[l * 4 + 2] = -1; bx[l * 4 + 3] = -1; }
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const l = labels[y * w + x];
+        if (!l || l > total) continue;
+        const o = l * 4;
+        if (x < bx[o]) bx[o] = x; if (y < bx[o + 1]) bx[o + 1] = y; if (x > bx[o + 2]) bx[o + 2] = x; if (y > bx[o + 3]) bx[o + 3] = y;
+      }
+      // (4-neighbour components of a 0/1 window)
+      const compsW = (msk, ww, wh) => {
+        const nn = ww * wh, cmp = new Int32Array(nn).fill(-1), stk = new Int32Array(nn), sz = [];
+        for (let i0 = 0; i0 < nn; i0++) {
+          if (!msk[i0] || cmp[i0] >= 0) continue;
+          const k = sz.length;
+          let sp = 0, s = 0;
+          stk[sp++] = i0; cmp[i0] = k;
+          while (sp) {
+            const u = stk[--sp], ux = u % ww;
+            s++;
+            if (ux > 0 && msk[u - 1] && cmp[u - 1] < 0) { cmp[u - 1] = k; stk[sp++] = u - 1; }
+            if (ux < ww - 1 && msk[u + 1] && cmp[u + 1] < 0) { cmp[u + 1] = k; stk[sp++] = u + 1; }
+            if (u >= ww && msk[u - ww] && cmp[u - ww] < 0) { cmp[u - ww] = k; stk[sp++] = u - ww; }
+            if (u + ww < nn && msk[u + ww] && cmp[u + ww] < 0) { cmp[u + ww] = k; stk[sp++] = u + ww; }
+          }
+          sz.push(s);
+        }
+        return { cmp, sz };
+      };
+      const biggest = (sz) => { let b = -1; for (let k = 0; k < sz.length; k++) if (b < 0 || sz[k] > sz[b]) b = k; return b; };
+      const RW = Math.ceil(Math.max(rN, near1)) + 3;
+      for (let L = 1; L <= total; L++) {
+        const t = L - 1, tp = knots[t];
+        if (!aliveAll[t] || !pos[t] || young[t] || !tp || bx[L * 4 + 2] < 0 || area2[L] * area < 5) continue;
+        const x0 = Math.max(0, bx[L * 4] - RW), y0 = Math.max(0, bx[L * 4 + 1] - RW);
+        const x1 = Math.min(w - 1, bx[L * 4 + 2] + RW), y1 = Math.min(h - 1, bx[L * 4 + 3] + RW);
+        const ww = x1 - x0 + 1, wh = y1 - y0 + 1, nn = ww * wh;
+        const m = new Uint8Array(nn);
+        for (let yy = 0; yy < wh; yy++) for (let xx = 0; xx < ww; xx++) if (labels[(yy + y0) * w + xx + x0] === L) m[yy * ww + xx] = 1;
+        const C = compsW(m, ww, wh);
+        const TX = Math.floor(tp[0] / pixel) - x0, TY = Math.floor(h - tp[1] / pixel) - y0;
+        const tIn = TX >= 0 && TY >= 0 && TX < ww && TY < wh;
+        const own = tIn && m[TY * ww + TX] ? C.cmp[TY * ww + TX] : biggest(C.sz);
+        if (own < 0) continue;
+        // the body: the own part opened with a disk of radius rN
+        const ownM = new Uint8Array(nn);
+        for (let i = 0; i < nn; i++) if (C.cmp[i] === own) ownM[i] = 1;
+        const dIn = edt(ownM, ww, wh), notE = new Uint8Array(nn);
+        let anyE = false;
+        for (let i = 0; i < nn; i++) { if (dIn[i] > rN) anyE = true; else notE[i] = 1; }
+        if (!anyE) continue;
+        const dE = edt(notE, ww, wh), opened = new Uint8Array(nn);
+        for (let i = 0; i < nn; i++) if (ownM[i] && dE[i] <= rN) opened[i] = 1;
+        const O = compsW(opened, ww, wh);
+        const bodyK = tIn && opened[TY * ww + TX] ? O.cmp[TY * ww + TX] : biggest(O.sz);
+        if (bodyK < 0) continue;
+        const notB = new Uint8Array(nn).fill(1);
+        for (let i = 0; i < nn; i++) if (O.cmp[i] === bodyK) notB[i] = 0;
+        const dB = edt(notB, ww, wh);
+        // pieces: lobes (own part past the grown-back body) and parts apart within 1 m
+        const lobeM = new Uint8Array(nn);
+        for (let i = 0; i < nn; i++) if (ownM[i] && dB[i] > rN) lobeM[i] = 1;
+        const Lb = compsW(lobeM, ww, wh);
+        const pieces = [];
+        for (let k = 0; k < Lb.sz.length; k++) if (Lb.sz[k] >= minPx) pieces.push({ kind: "lobe", tag: k, arr: Lb.cmp });
+        if (C.sz.length > 1) {
+          const notOwn = new Uint8Array(nn);
+          for (let i = 0; i < nn; i++) notOwn[i] = ownM[i] ? 0 : 1;
+          const dO = edt(notOwn, ww, wh), nearK = new Uint8Array(C.sz.length);
+          for (let i = 0; i < nn; i++) { const k = C.cmp[i]; if (k >= 0 && k !== own && dO[i] <= near1) nearK[k] = 1; }
+          for (let k = 0; k < C.sz.length; k++) if (k !== own && nearK[k]) pieces.push({ kind: "apart", tag: k, arr: C.cmp });
+        }
+        if (!pieces.length) continue;
+        let bX = 0, bY = 0, bN = 0;
+        const bH = [];
+        for (let i = 0; i < nn; i++) if (O.cmp[i] === bodyK) {
+          bX += i % ww; bY += (i / ww) | 0; bN++;
+          if (chm) { const v = chm[(((i / ww) | 0) + y0) * w + (i % ww) + x0]; if (Number.isFinite(v)) bH.push(v); }
+        }
+        const q = pos[t][1];
+        const offB = offRow((bX / bN + x0 + 0.5) * pixel, (h - (bY / bN + y0) - 0.5) * pixel, q);
+        const hB = bH.length ? percentile(bH, 50) : null;
+        for (const pc of pieces) {
+          const P = [];
+          for (let i = 0; i < nn; i++) if (pc.arr[i] === pc.tag) P.push(i);
+          let sx = 0, sy = 0;
+          const pH = [];
+          for (const i of P) {
+            sx += i % ww; sy += (i / ww) | 0;
+            if (chm) { const v = chm[(((i / ww) | 0) + y0) * w + (i % ww) + x0]; if (Number.isFinite(v)) pH.push(v); }
+          }
+          const offP = offRow((sx / P.length + x0 + 0.5) * pixel, (h - (sy / P.length + y0) - 0.5) * pixel, q);
+          const alley = offP >= alleyS && offP > offB;
+          const low = hB !== null && pH.length > 0 && percentile(pH, 50) < lowS * hB;
+          if (!alley && !low) continue;
+          // open ground on the straight line from the piece to the top
+          let nb = -1, nd = Infinity;
+          for (const i of P) { const d2 = (i % ww - TX) ** 2 + (((i / ww) | 0) - TY) ** 2; if (d2 < nd) { nd = d2; nb = i; } }
+          const sx0 = nb % ww, sy0 = (nb / ww) | 0, steps = Math.max(Math.abs(TX - sx0), Math.abs(TY - sy0)) + 1;
+          let gnd = 0;
+          for (let s = 0; s <= steps; s++) {
+            const gx = Math.round(sx0 + ((TX - sx0) * s) / steps) + x0, gy = Math.round(sy0 + ((TY - sy0) * s) / steps) + y0;
+            if (gx >= 0 && gy >= 0 && gx < w && gy < h && !labels[gy * w + gx]) gnd++;
+          }
+          const ground = (gnd * Math.sqrt(nd) * pixel) / steps;
+          let other = false;
+          if (pc.kind === "apart") {
+            for (const i of P) {
+              const gx = (i % ww) + x0, gy = ((i / ww) | 0) + y0;
+              for (let dy = -2; dy <= 2 && !other; dy++) for (let dx = -2; dx <= 2; dx++) {
+                const xx = gx + dx, yy = gy + dy;
+                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                const l2 = labels[yy * w + xx];
+                if (l2 && l2 !== L) { other = true; break; }
+              }
+              if (other) break;
+            }
+          }
+          const bush = pc.kind === "lobe" ? ground >= groundMin : !other || ground >= 1.0;
+          if (opts.debugBush) opts.debugBush({ L, t, kind: pc.kind, m2: P.length * area, offP, offB, low, alley, ground, other, bush, x: (sx / P.length + x0) * pixel, y: (h - sy / P.length - y0) * pixel });   // testing only
+          if (!bush) continue;
+          for (const i of P) {
+            const gx = (i % ww) + x0, gy = ((i / ww) | 0) + y0, u = gy * w + gx;
+            labels[u] = 0; mask[u] = 0;
+            area2[L]--; sumCX[L] -= gx; sumCY[L] -= gy;
+          }
+          bushSide.pieces++;
+          bushSide.m2 += P.length * area;
+          pc.gone = true;
+        }
+        // (a crumb of the crown left cut off by a bush taken away, under
+        // 0.5 m², goes with it)
+        if (pieces.some((pc) => pc.gone && pc.kind === "lobe")) {
+          const m2 = new Uint8Array(nn);
+          for (let yy = 0; yy < wh; yy++) for (let xx = 0; xx < ww; xx++) if (labels[(yy + y0) * w + xx + x0] === L) m2[yy * ww + xx] = 1;
+          const C2 = compsW(m2, ww, wh);
+          let keepK = -1;
+          for (let i = 0; i < nn && keepK < 0; i++) if (O.cmp[i] === bodyK && C2.cmp[i] >= 0) keepK = C2.cmp[i];
+          for (let i = 0; i < nn; i++) {
+            const k = C2.cmp[i];
+            if (k < 0 || k === keepK || !ownM[i] || C2.sz[k] >= minPx) continue;
+            const gx = (i % ww) + x0, gy = ((i / ww) | 0) + y0, u = gy * w + gx;
+            labels[u] = 0; mask[u] = 0;
+            area2[L]--; sumCX[L] -= gx; sumCY[L] -= gy;
+            bushSide.m2 += area;
+          }
+        }
+      }
+      bushSide.m2 = Math.round(bushSide.m2 * 10) / 10;
+    }
 
     // ---------------- diagonals
     await step("Drawing the EVEN / ODD diagonals …");
@@ -8532,6 +8727,7 @@
         grass_at_the_foot_of_grown_crowns: footGrass,
         scraps_at_the_image_edge_not_counted: edgeScraps,
         crown_parts_apart_in_the_grass_not_counted: apart,
+        bush_beside_the_tree_left_out: bushSide,
         tall_sunlit_leaves_added: tallAdded,
         young_off_the_planted_strip_not_counted: youngOffStrip,
         crowns_crossed_by_their_diagonal: onGrid ? crossedOwn / onGrid : null,
@@ -8553,6 +8749,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-13a",
+    VERSION: "2026-12-13b",
   };
 })();
