@@ -2618,7 +2618,7 @@
     // height rules dropped, standing on an EMPTY planting position of a row,
     // is a young tree. It becomes a crown (flag YOUNG_TREE), so it is counted
     // and takes its place in the EVEN / ODD alternation.
-    let gridSearch = null, fineSearch = null, rowWalk = null, darkSearch = null, darkWalk = null, midWalk = null, leafWalk = null, youngStrip = null, youngFlat = 0, youngSliver = 0, youngTiny = 0, youngOnPlace = 0;
+    let gridSearch = null, fineSearch = null, rowWalk = null, darkSearch = null, darkWalk = null, midWalk = null, leafWalk = null, youngStrip = null, youngFlat = 0, youngSliver = 0, youngTiny = 0, youngOnPlace = 0, saplingsOnDots = 0;
     if (small) {
       await step("Young trees on empty planting positions …");
       const I = inv2(a, b);
@@ -4078,6 +4078,161 @@
           if ((npx.get(count + k + 1) || 0) * area < 1) { e.drop = true; youngTiny++; }
         });
         if (youngTiny) for (let i = 0; i < n; i++) { const l = labels[i]; if (l > count && extra[l - count - 1] && extra[l - count - 1].drop) { labels[i] = 0; mask[i] = 0; } }
+      }
+
+      // Last search, right at the planting place drawn on the map (the
+      // grower: "some pecan planted in row, even if it is small, need to be
+      // counted, no mistake" - Folkert South R6 P8, R7 P13: small saplings
+      // on the bare strip, flat in the elevation model, that the searches
+      // above missed). At every empty place of a planted row: the biggest
+      // spot of leaves greener than the soil (0.15 to 4 m², within 1.2 m of
+      // its middle, not a thin strand) standing ON the row line (its middle
+      // within 1 m of the line and a quarter of the spacing, at most 2 m, of
+      // the place), ending there (not a band of grass running on), clear of
+      // every crown (1.5 m), with most of the ground 1 m around it bare soil,
+      // and ALONE on its stretch of the row (no other spot half its size or
+      // more within half a spacing along the line: a strip with weeds says
+      // nothing). The same search halfway between the places is the check:
+      // where it finds as many spots between the places as on them (weeds,
+      // soil, clods), none of them is counted.
+      if (opts.saplingOnDot !== false && latticeInfo && phaseAt) {
+        const occ = new Set();
+        for (let t = 0; t < count; t++) if (alive[t] && pos[t]) occ.add(siteOf(pos[t]));
+        for (const e of extra) if (!e.drop && e.pos) occ.add(siteOf(e.pos));
+        const rS = Math.min(2.0, 0.25 * inRow), cMax = opts.saplingAcross ?? 1.0, halfStep = 0.5 * inRow;
+        const nb8 = opts.saplingConn4 ? [[1, 0], [-1, 0], [0, 1], [0, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+        const thrG = Math.max(0.08, 0.45 * leafGreen), minA = Math.max(0.15, 5 * area);
+        const rCl = Math.max(1, Math.round((opts.saplingClear ?? 1.5) / pixel)), r05 = Math.max(1, Math.round(0.5 / pixel));
+        const isPlant = (k) => free(k) && exgAt(k) >= thrG;
+        const labelWithin = (x, y, r) => {
+          for (let dy = -r; dy <= r; dy++) {
+            const yy = y + dy;
+            if (yy < 0 || yy >= h) continue;
+            for (let dx = -r; dx <= r; dx++) {
+              const xx = x + dx;
+              if (xx < 0 || xx >= w || dx * dx + dy * dy > r * r) continue;
+              if (labels[yy * w + xx]) return true;
+            }
+          }
+          return false;
+        };
+        // (s along the row, c across it, from the point S)
+        const frameAt = (p, q) => {
+          const S = dotXY(p, q), Sa = dotXY(p + 0.5, q), Sb = dotXY(p - 0.5, q);
+          const L = Math.hypot(Sa[0] - Sb[0], Sa[1] - Sb[1]) || 1;
+          return { S, ax: (Sa[0] - Sb[0]) / L, ay: (Sa[1] - Sb[1]) / L };
+        };
+        const scOf = (F, i) => {
+          const X = (i % w + 0.5) * pixel - F.S[0], Y = (h - ((i / w) | 0) - 0.5) * pixel - F.S[1];
+          return [X * F.ax + Y * F.ay, -X * F.ay + Y * F.ax];
+        };
+        // plant spots (8-connected) in the strip within `along` m along the
+        // row and `across` m across it; leak = the spot runs on past it
+        const spotsAt = (F, along, across) => {
+          const R = Math.ceil(Math.hypot(along, across) / pixel) + 1;
+          const cc = Math.floor(F.S[0] / pixel), rr = Math.floor(h - F.S[1] / pixel);
+          const inside = (i) => { const [s, c] = scOf(F, i); return Math.abs(s) <= along && Math.abs(c) <= across; };
+          const seen = new Set(), out = [];
+          for (let y = Math.max(0, rr - R); y <= Math.min(h - 1, rr + R); y++) for (let x = Math.max(0, cc - R); x <= Math.min(w - 1, cc + R); x++) {
+            const i0 = y * w + x;
+            if (seen.has(i0) || !isPlant(i0) || !inside(i0)) continue;
+            seen.add(i0);
+            const list = [], st = [i0];
+            let leak = 0;
+            while (st.length) {
+              const u = st.pop(), ux = u % w, uy = (u / w) | 0;
+              list.push(u);
+              for (const [dx, dy] of nb8) {
+                const vx = ux + dx, vy = uy + dy;
+                if (vx < 0 || vy < 0 || vx >= w || vy >= h) continue;
+                const v = vy * w + vx;
+                if (seen.has(v) || !isPlant(v)) continue;
+                if (!inside(v)) { leak++; continue; }
+                seen.add(v);
+                st.push(v);
+              }
+            }
+            out.push({ list, leak });
+          }
+          return out;
+        };
+        const saplingAt = (p, q) => {
+          const F = frameAt(p, q);
+          const cc = Math.floor(F.S[0] / pixel), rr = Math.floor(h - F.S[1] / pixel);
+          if (cc < 0 || rr < 0 || cc >= w || rr >= h || !valid[rr * w + cc]) return null;
+          // (searched only where no crown stands within 1.5 m of the point)
+          if (labelWithin(cc, rr, rCl)) return null;
+          let pick = null, why = "nothing green";
+          const seenWhy = opts.debugYoung ? [] : null;   // testing only
+          for (const sp of spotsAt(F, rS + 1.0, cMax + 1.0)) {
+            const list = sp.list, A = list.length * area;
+            if (A < minA) continue;
+            if (seenWhy) { let s0 = 0, c0 = 0; for (const u of list) { const [s, c] = scOf(F, u); s0 += s; c0 += c; } seenWhy.push([+A.toFixed(2), +(s0 / list.length).toFixed(2), +(c0 / list.length).toFixed(2), sp.leak]); }   // testing only
+            if (sp.leak) { why = "runs on"; continue; }
+            if (A > 4) { why = "too big"; continue; }
+            const sc = list.map((u) => scOf(F, u));
+            let sM = 0, cM = 0;
+            for (const [s, c] of sc) { sM += s; cM += c; }
+            sM /= list.length; cM /= list.length;
+            if (Math.abs(sM) > rS || Math.abs(cM) > cMax) { why = "off the line"; continue; }
+            let reach = 0;
+            for (const [s, c] of sc) reach = Math.max(reach, Math.hypot(s - sM, c - cM));
+            reach += 0.5 * pixel;
+            if (reach > 1.2 || A < 0.3 * Math.PI * reach * reach) { why = "a strand"; continue; }
+            let near = false;
+            for (const u of list) if (labelWithin(u % w, (u / w) | 0, rCl)) { near = true; break; }
+            if (near) { why = "beside a crown"; continue; }
+            if (percentile(list.map(exgAt), 75) < 0.5 * leafGreen) { why = "pale"; continue; }
+            const ring = ringGreens(list, 1.0);
+            if (ring.length < 8 || ring.filter((v) => v < 0.06).length < 0.6 * ring.length) { why = "in grass"; continue; }
+            const dC = Math.hypot(sM, cM);
+            // (the biggest plant there)
+            if (!pick || A > pick.A) pick = { list, A, dC, spot: [F.S[0] + sM * F.ax - cM * F.ay, F.S[1] + sM * F.ay + cM * F.ax] };
+          }
+          if (!pick) return { pick: null, why, S: F.S, seenWhy };
+          // alone on its stretch of the row
+          const own = new Set(pick.list);
+          for (const sp of spotsAt(F, halfStep, cMax + 0.3)) {
+            if (sp.list.some((u) => own.has(u))) continue;
+            if (sp.list.length * area < Math.max(minA, 0.5 * pick.A)) continue;
+            // (grass at the foot of a crown does not count)
+            if (sp.list.some((u) => labelWithin(u % w, (u / w) | 0, r05))) continue;
+            return { pick: null, why: "weeds along the strip", S: F.S, other: pick };
+          }
+          return { pick, why: "found", S: F.S };
+        };
+        const onDot = { searched: 0, found: 0, between_searched: 0, found_between: 0, counted: false, added: 0 };
+        const picks = [];
+        for (const [q, [lo, hi]] of searchRows) {
+          if (!rowRange.has(q)) continue;   // (only the planted rows)
+          for (let p = lo; p <= hi; p++) {
+            if (occ.has(p + "," + q)) continue;
+            const r = saplingAt(p, q);
+            if (!r) continue;
+            onDot.searched++;
+            if (opts.debugYoung) opts.debugYoung("ondot", r.S, r.pick ? r.pick.spot : r.other ? r.other.spot : null, r.pick ? r.pick.A : r.other ? r.other.A : 0, r.why, p, q, r.seenWhy);   // testing only
+            if (r.pick) { onDot.found++; picks.push({ p, q, pick: r.pick }); }
+          }
+          for (let p = lo; p < hi; p++) {
+            const r = saplingAt(p + 0.5, q);
+            if (!r) continue;
+            onDot.between_searched++;
+            if (opts.debugYoung) opts.debugYoung("btwdot", r.S, r.pick ? r.pick.spot : null, r.pick ? r.pick.A : 0, r.why, p + 0.5, q);   // testing only
+            if (r.pick) onDot.found_between++;
+          }
+        }
+        // (spots found between the places at no more than a quarter of the
+        // rate on them, checked at 10 places between them or more)
+        const onRate = onDot.searched ? onDot.found / onDot.searched : 0;
+        onDot.counted = onDot.found > 0 && onDot.between_searched >= 10 && onDot.found_between <= (opts.saplingBetweenShare ?? 0.25) * onRate * onDot.between_searched;
+        if (onDot.counted) for (const { p, q, pick } of picks) {
+          const id = count + extra.length + 1;
+          extra.push({ pos: [p, q], spot: pick.spot, size: pick.list.length, young: true, standing: true, onDot: true });
+          for (const u of pick.list) { labels[u] = id; mask[u] = 1; }
+          occ.add(p + "," + q);
+          onDot.added++;
+        }
+        saplingsOnDots = onDot;
       }
     }
 
@@ -6008,6 +6163,14 @@
       const offRow = (xm, ym, q) => { const ph = phaseAt(xm, ym); return Math.abs(Iv[1][0] * xm + Iv[1][1] * ym - ph[1] - q); };
       const rN = Math.max(2, (opts.bushNeckM ?? 0.5) / pixel), alleyS = opts.bushAlleyShare ?? 0.3, lowS = opts.bushLowShare ?? 0.5;
       const groundMin = Math.max(0.5, 2 * pixel), minPx = 0.5 / area, near1 = Math.max(2, 1.0 / pixel);
+      // (planting places taken, and the planted stretch of every row)
+      const occBush = new Set(), spanBush = new Map();
+      for (let t = 0; t < total; t++) if (aliveAll[t] && pos[t]) {
+        const [p, q] = pos[t], r = spanBush.get(q);
+        occBush.add(p + "," + q);
+        spanBush.set(q, r ? [Math.min(r[0], p), Math.max(r[1], p)] : [p, p]);
+      }
+      let freeSlot = count, freeTree = 0;
       const bx = new Int32Array((total + 1) * 4);
       for (let l = 1; l <= total; l++) { bx[l * 4] = w; bx[l * 4 + 1] = h; bx[l * 4 + 2] = -1; bx[l * 4 + 3] = -1; }
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -6070,16 +6233,16 @@
         const lobeM = new Uint8Array(nn);
         for (let i = 0; i < nn; i++) if (ownM[i] && dB[i] > rN) lobeM[i] = 1;
         const Lb = compsW(lobeM, ww, wh);
-        const pieces = [];
-        for (let k = 0; k < Lb.sz.length; k++) if (Lb.sz[k] >= minPx) pieces.push({ kind: "lobe", tag: k, arr: Lb.cmp });
+        const bits = [];
+        for (let k = 0; k < Lb.sz.length; k++) if (Lb.sz[k] >= minPx) bits.push({ kind: "lobe", tag: k, arr: Lb.cmp });
         if (C.sz.length > 1) {
           const notOwn = new Uint8Array(nn);
           for (let i = 0; i < nn; i++) notOwn[i] = ownM[i] ? 0 : 1;
           const dO = edt(notOwn, ww, wh), nearK = new Uint8Array(C.sz.length);
           for (let i = 0; i < nn; i++) { const k = C.cmp[i]; if (k >= 0 && k !== own && dO[i] <= near1) nearK[k] = 1; }
-          for (let k = 0; k < C.sz.length; k++) if (k !== own && nearK[k]) pieces.push({ kind: "apart", tag: k, arr: C.cmp });
+          for (let k = 0; k < C.sz.length; k++) if (k !== own && nearK[k]) bits.push({ kind: "apart", tag: k, arr: C.cmp });
         }
-        if (!pieces.length) continue;
+        if (!bits.length) continue;
         let bX = 0, bY = 0, bN = 0;
         const bH = [];
         for (let i = 0; i < nn; i++) if (O.cmp[i] === bodyK) {
@@ -6089,7 +6252,7 @@
         const q = pos[t][1];
         const offB = offRow((bX / bN + x0 + 0.5) * pixel, (h - (bY / bN + y0) - 0.5) * pixel, q);
         const hB = bH.length ? percentile(bH, 50) : null;
-        for (const pc of pieces) {
+        for (const pc of bits) {
           const P = [];
           for (let i = 0; i < nn; i++) if (pc.arr[i] === pc.tag) P.push(i);
           let sx = 0, sy = 0;
@@ -6101,7 +6264,12 @@
           const offP = offRow((sx / P.length + x0 + 0.5) * pixel, (h - (sy / P.length + y0) - 0.5) * pixel, q);
           const alley = offP >= alleyS && offP > offB;
           const low = hB !== null && pH.length > 0 && percentile(pH, 50) < lowS * hB;
-          if (!alley && !low) continue;
+          // (a part lying apart out to the side of the row - over 0.15 of
+          // the row spacing off the row line and 0.1 farther out than the
+          // crown's body - in the grass beside the strip: the grower, Folkert
+          // South R8 P13, "not on the same line of row of other pecan")
+          const side = pc.kind === "apart" && offP >= (opts.bushSideShare ?? 0.15) && offP >= offB + 0.1;
+          if (!alley && !low && !side) continue;
           // open ground on the straight line from the piece to the top
           let nb = -1, nd = Infinity;
           for (const i of P) { const d2 = (i % ww - TX) ** 2 + (((i / ww) | 0) - TY) ** 2; if (d2 < nd) { nd = d2; nb = i; } }
@@ -6125,9 +6293,51 @@
               if (other) break;
             }
           }
-          const bush = pc.kind === "lobe" ? ground >= groundMin : !other || ground >= 1.0;
-          if (opts.debugBush) opts.debugBush({ L, t, kind: pc.kind, m2: P.length * area, offP, offB, low, alley, ground, other, bush, x: (sx / P.length + x0) * pixel, y: (h - sy / P.length - y0) * pixel });   // testing only
+          const bush = pc.kind === "lobe" ? ground >= groundMin : !other || ((alley || low) && ground >= 1.0);
+          if (opts.debugBush) opts.debugBush({ L, t, kind: pc.kind, m2: P.length * area, offP, offB, low, alley, side, ground, other, bush, x: (sx / P.length + x0) * pixel, y: (h - sy / P.length - y0) * pixel });   // testing only
           if (!bush) continue;
+          // (a small plant standing on an EMPTY planting place of a planted
+          // row - on the row line, within a quarter of the tree spacing of
+          // the place - is no bush of this tree: it is the young pecan of
+          // that place, Folkert South R6 P6; it takes a free crown number)
+          let youngT = -1, yPlace = null;
+          if (opts.youngFromBush !== false && P.length * area <= 4) {
+            const cxm = (sx / P.length + x0 + 0.5) * pixel, cym = (h - (sy / P.length + y0) - 0.5) * pixel;
+            const ph = phaseAt(cxm, cym);
+            const uu = Iv[0][0] * cxm + Iv[0][1] * cym - ph[0], vv = Iv[1][0] * cxm + Iv[1][1] * cym - ph[1];
+            const pp = Math.round(uu), qq = Math.round(vv), sp = spanBush.get(qq);
+            if (Math.abs(vv - qq) <= 0.15 && sp && pp >= sp[0] && pp <= sp[1] && !occBush.has(pp + "," + qq)) {
+              const d = dotXY(pp, qq);
+              if (Math.hypot(d[0] - cxm, d[1] - cym) <= Math.min(2.0, 0.25 * len(a))) {
+                // (a crown number left empty: an extra first, else a tree
+                // that was merged into another one)
+                while (freeSlot < total && (aliveAll[freeSlot] || area2[freeSlot + 1])) freeSlot++;
+                if (freeSlot >= total) { while (freeTree < count && (aliveAll[freeTree] || alive[freeTree] || area2[freeTree + 1])) freeTree++; }
+                if (freeSlot < total) { youngT = freeSlot++; yPlace = [pp, qq, cxm, cym]; }
+                else if (freeTree < count) { youngT = freeTree++; yPlace = [pp, qq, cxm, cym]; }
+              }
+            }
+          }
+          if (youngT >= 0) {
+            const Ly = youngT + 1, bb = [Infinity, Infinity, -Infinity, -Infinity];
+            for (const i of P) {
+              const gx = (i % ww) + x0, gy = ((i / ww) | 0) + y0, u = gy * w + gx;
+              labels[u] = Ly;
+              area2[L]--; sumCX[L] -= gx; sumCY[L] -= gy;
+              area2[Ly]++; sumCX[Ly] += gx; sumCY[Ly] += gy;
+              if (gx < bb[0]) bb[0] = gx; if (gy < bb[1]) bb[1] = gy; if (gx > bb[2]) bb[2] = gx; if (gy > bb[3]) bb[3] = gy;
+            }
+            box[Ly] = bb;
+            const spot = [yPlace[2], yPlace[3]];
+            pos[youngT] = [yPlace[0], yPlace[1]]; pts[youngT] = spot; knots[youngT] = spot;
+            young[youngT] = 1; inferred[youngT] = 0; aliveAll[youngT] = 1;
+            if (youngT >= count) extra[youngT - count] = { pos: pos[youngT], spot, size: P.length, young: true, standing: true, fromBush: true };
+            else { alive[youngT] = 1; pieces[youngT] = 1; scores[youngT] = 0; }
+            occBush.add(yPlace[0] + "," + yPlace[1]);
+            bushSide.young_on_their_own_place = (bushSide.young_on_their_own_place || 0) + 1;
+            pc.gone = true;
+            continue;
+          }
           for (const i of P) {
             const gx = (i % ww) + x0, gy = ((i / ww) | 0) + y0, u = gy * w + gx;
             labels[u] = 0; mask[u] = 0;
@@ -6139,7 +6349,7 @@
         }
         // (a crumb of the crown left cut off by a bush taken away, under
         // 0.5 m², goes with it)
-        if (pieces.some((pc) => pc.gone && pc.kind === "lobe")) {
+        if (bits.some((pc) => pc.gone && pc.kind === "lobe")) {
           const m2 = new Uint8Array(nn);
           for (let yy = 0; yy < wh; yy++) for (let xx = 0; xx < ww; xx++) if (labels[(yy + y0) * w + xx + x0] === L) m2[yy * ww + xx] = 1;
           const C2 = compsW(m2, ww, wh);
@@ -7430,6 +7640,33 @@
               // crown runs clearly inside its outline, not along its rim)
               for (const [kb, [lo, hi]] of runs) g.runs.push({ f: (kb * binV - vA) / span, v: kb * binV, lo, hi });
             }
+            // (a small crown - a young pecan, under 4 m² - counts as crossed
+            // only where the line runs through it, over at least 40 % of its
+            // length along the line, not over a corner it grazes; Folkert
+            // South R7 P13. A line that misses it bends toward its middle.)
+            for (const g of soft) {
+              g.hitRuns = g.runs;
+              g.chordMin = 0;
+              if (g.kk.t === undefined || !g.runs.length) continue;
+              const bb = box[g.kk.t + 1];
+              let npx = 0;
+              for (let y = bb[1]; y <= bb[3]; y++) for (let x = bb[0]; x <= bb[2]; x++) if (labels[y * w + x] === g.kk.t + 1) npx++;
+              if (npx * area >= (opts.smallCrownMiddle ?? 4)) continue;
+              let v0 = Infinity, v1 = -Infinity;
+              for (const r of g.runs) { v0 = Math.min(v0, r.v); v1 = Math.max(v1, r.v); }
+              g.chordMin = 0.4 * g.runs.length;
+              const vm = 0.5 * (v0 + v1), dv = Math.max(binV, 0.25 * (v1 - v0));
+              const mid = g.runs.filter((r) => Math.abs(r.v - vm) <= dv + 1e-9).map((r) => { const s = 0.25 * (r.hi - r.lo); return { ...r, lo: r.lo + s, hi: r.hi - s }; });
+              if (mid.length) g.hitRuns = mid;
+            }
+            // (over the crown with the line's offset at each step: any of its
+            // stretches, or for a small crown 40 % of them)
+            const crossedBy = (g, off) => {
+              if (!g.chordMin) return g.runs.some((r) => { const o = off(r); return o >= r.lo && o <= r.hi; });
+              let k = 0;
+              for (const r of g.runs) { const o = off(r); if (o >= r.lo && o <= r.hi) k++; }
+              return k >= g.chordMin;
+            };
             const pre = soft.map((g) => ({ f: (g.v - vA) / span, lo: g.lo, hi: g.hi, runs: g.runs, tree: g.kk.t !== undefined }));
             // (first over every crown it can, then through their middle, then
             // near the planting places)
@@ -7503,20 +7740,31 @@
               }
               return m;
             };
-            if (nudgeMax > 0) for (const g of soft) {
+            // (first the crowns the line misses altogether, then the small
+            // ones it only grazes: a bend toward a grazed crown never takes
+            // the place of one a missed crown needs)
+            const oAt0 = (f) => best.eA + (best.eB - best.eA) * f;
+            const touched0 = (g) => g.runs.some((r) => { const o = oAt0(r.f); return o >= r.lo && o <= r.hi; });
+            const bendOrder = soft.filter((g) => !touched0(g)).concat(soft.filter(touched0));
+            if (nudgeMax > 0) for (const g of bendOrder) {
               if (g.kk.t === undefined || !g.runs.length) continue;
-              const oAt = (f) => best.eA + (best.eB - best.eA) * f;
-              if (g.runs.some((r) => oAt(r.f) >= r.lo && oAt(r.f) <= r.hi)) continue;
+              const oAt = oAt0;
+              if (crossedBy(g, (r) => oAt(r.f))) continue;
               // (well inside the crown's stretch nearest the line: through its
               // middle when that is close, else just inside its edge; of the
               // ways in, the one over the least canopy of the other colour,
               // then the smallest bend)
+              // (a small crown through its middle; where that is beyond reach,
+              // over any part of it, as for a big crown)
               const opts2 = [];
-              for (const r of g.runs) {
-                const o = oAt(r.f), mg = Math.min(0.5, 0.4 * (r.hi - r.lo));
-                const mid = 0.5 * (r.lo + r.hi) - o, edgeD = o < r.lo ? r.lo + mg - o : r.hi - mg - o;
-                const need = Math.abs(mid) <= Math.min(0.5, nudgeMax) ? mid : edgeD;
-                if (Math.abs(need) <= nudgeMax) opts2.push({ v: r.v, d: need });
+              for (const rr of g.hitRuns === g.runs ? [g.runs] : [g.hitRuns, g.runs]) {
+                for (const r of rr) {
+                  const o = oAt(r.f), mg = Math.min(0.5, 0.4 * (r.hi - r.lo));
+                  const mid = 0.5 * (r.lo + r.hi) - o, edgeD = o < r.lo ? r.lo + mg - o : r.hi - mg - o;
+                  const need = Math.abs(mid) <= Math.min(0.5, nudgeMax) ? mid : edgeD;
+                  if (Math.abs(need) <= nudgeMax) opts2.push({ v: r.v, d: need });
+                }
+                if (opts2.length) break;
               }
               opts2.sort((p1, p2) => Math.abs(p1.d) - Math.abs(p2.d));
               let pick = opts2[0] || null;
@@ -7533,6 +7781,8 @@
               bends.push(pick);
             }
             // (a nudge that would take the line off another crown is not made)
+            // (over any part of it: a bend never takes the line wholly off a
+            // crown it ran over before)
             const hitWith = (g, list) => g.runs.some((r) => { const o = best.eA + (best.eB - best.eA) * r.f + bumpOf(r.v, list); return o >= r.lo && o <= r.hi; });
             for (let k = bends.length - 1; k >= 0; k--) {
               const others = bends.filter((_, j) => j !== k);
@@ -8671,6 +8921,7 @@
         young_on_strip_check: youngStrip,
         young_flat_patches_not_counted: youngFlat,
         young_saplings_on_their_planting_place: youngOnPlace,
+        young_saplings_found_right_on_their_dot: saplingsOnDots,
         young_with_own_top_beside_big_crowns: youngOwnTop,
         hidden_pecans_cut_out_of_big_crowns: hiddenSplit,
         not_pecan_off_grid: notPecan,
@@ -8749,6 +9000,6 @@
 
   window.PecanAnalysis = {
     analyze, groundPixelSize, gridSize, countField, createGrid, sampleSurface, DETAIL_PIXELS,
-    VERSION: "2026-12-13b",
+    VERSION: "2026-12-13c",
   };
 })();
