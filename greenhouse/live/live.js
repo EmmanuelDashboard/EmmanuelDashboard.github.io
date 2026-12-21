@@ -39,15 +39,22 @@ function ago(ms) {
   return h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)} h ago` : `${Math.round(h / 24)} days ago`;
 }
 
-// ---------------- signed-in session (kept per tab, or on the device if 'keep me signed in')
+// ---------------- signed-in session: kept only while this tab is open (no automatic sign-in on the device); the page
+// signs out after 30 minutes without use. Sessions that older versions kept on the device are erased.
 const store = {
-  get() { try { return JSON.parse(sessionStorage.getItem("ghLive") || localStorage.getItem("ghLive") || "null"); } catch { return null; } },
-  kept() { try { return !!localStorage.getItem("ghLive"); } catch { return false; } },
-  set(s, keep) {
-    try { const v = JSON.stringify(s); sessionStorage.setItem("ghLive", v); if (keep) localStorage.setItem("ghLive", v); else localStorage.removeItem("ghLive"); } catch { /* storage blocked */ }
-  },
+  get() { try { return JSON.parse(sessionStorage.getItem("ghLive") || "null"); } catch { return null; } },
+  kept() { return false; },
+  set(s) { try { sessionStorage.setItem("ghLive", JSON.stringify(s)); localStorage.removeItem("ghLive"); } catch { /* storage blocked */ } },
   clear() { try { sessionStorage.removeItem("ghLive"); localStorage.removeItem("ghLive"); } catch { /* storage blocked */ } },
 };
+try { localStorage.removeItem("ghLive"); } catch { /* storage blocked */ }
+function setupAutoSignOut() {
+  let last = Date.now();
+  ["pointerdown", "keydown", "touchstart", "wheel"].forEach((e) => document.addEventListener(e, () => { last = Date.now(); }, { passive: true }));
+  const check = () => { if (S.sess && Date.now() - last > 30 * 60 * 1000) signOut("Signed out after 30 minutes without use. Please sign in again."); };
+  setInterval(check, 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+}
 
 // ---------------- database calls
 function headers(token) {
@@ -160,7 +167,7 @@ async function signIn(ev) {
   try {
     const d = await api("/auth/v1/token?grant_type=password", { method: "POST", body: { email, password: pw } });
     S.sess = session(d, email);
-    store.set(S.sess, $("keep").checked);
+    store.set(S.sess);
     $("password").value = "";
     msg.textContent = "";
     await openView();
@@ -802,9 +809,10 @@ function boot() {
     refresh();
   }));
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.sess && !$("view").hidden) refresh(); });
+  setupAutoSignOut();
   const saved = store.get();
-  if (saved && saved.refresh) {
-    S.sess = saved; $("keep").checked = store.kept();
+  if (saved && saved.refresh) {                     // same tab only (e.g. a page reload)
+    S.sess = saved;
     openView().catch((e) => signOut(e.notViewer ? "This account is not on the viewers list." : "Please sign in again."));
   } else show("signin");
 }

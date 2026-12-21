@@ -111,6 +111,12 @@ window.GreenhouseAI = (() => {
   function storedKey() {
     try { return localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || ""; } catch { return ""; }
   }
+  // The key shared by the research laptop is kept only while the tab is open (no automatic access on the device);
+  // erase copies that older versions kept on the device.
+  try {
+    const s = localStorage.getItem("ghKeyShared");
+    if (s) { if (localStorage.getItem("ghKey") === s) localStorage.removeItem("ghKey"); localStorage.removeItem("ghKeyShared"); }
+  } catch { /* storage blocked */ }
 
   /* ---------- AI key shared by the research laptop (it travels inside the password-protected season data) ---------- */
   async function openBundle(bytes, pw) {
@@ -237,7 +243,7 @@ window.GreenhouseAI = (() => {
       sharedFromSeason(sharedFrom).then((k) => {
         if (k === null) {
           if (!$("key").value.trim()) $("check-msg").textContent = "To turn AI on here with nothing to paste: open the Season " +
-            "dashboard once on this device, enter its password and tick \"Keep me signed in on this device\".";
+            "dashboard in this tab first and enter its password, then come back to this page.";
           return;
         }
         $("key").value = storedKey() || k; models = null;

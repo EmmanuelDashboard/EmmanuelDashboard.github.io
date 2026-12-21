@@ -23,12 +23,23 @@ const r0 = (x) => Math.round(x), f1 = (x) => x.toFixed(1), f2 = (x) => x.toFixed
 const span = (a, b) => (Math.round(a) < 0 || Math.round(b) < 0 ? `${r0(a)} to ${r0(b)}` : `${r0(a)}–${r0(b)}`);
 
 // ---------------- password lock
+/* No automatic sign-in: the password is kept only while this tab is open (sessionStorage), never on the device, and
+   the page locks itself after 30 minutes without use. Passwords that older versions kept on the device are erased. */
 const saved = {
-  get() { try { return sessionStorage.getItem("ghPw") || localStorage.getItem("ghPw") || ""; } catch { return ""; } },
-  kept() { try { return !!localStorage.getItem("ghPw"); } catch { return false; } },
-  set(pw, keep) { try { sessionStorage.setItem("ghPw", pw); if (keep) localStorage.setItem("ghPw", pw); else localStorage.removeItem("ghPw"); } catch { /* storage blocked */ } },
+  get() { try { return sessionStorage.getItem("ghPw") || ""; } catch { return ""; } },
+  kept() { return false; },
+  set(pw) { try { sessionStorage.setItem("ghPw", pw); localStorage.removeItem("ghPw"); } catch { /* storage blocked */ } },
   clear() { try { sessionStorage.removeItem("ghPw"); localStorage.removeItem("ghPw"); } catch { /* storage blocked */ } },
 };
+try { localStorage.removeItem("ghPw"); } catch { /* storage blocked */ }
+const IDLE_LOCK_MS = 30 * 60 * 1000;
+function setupAutoLock() {
+  let last = Date.now();
+  ["pointerdown", "keydown", "touchstart", "wheel"].forEach((e) => document.addEventListener(e, () => { last = Date.now(); }, { passive: true }));
+  const check = () => { if (!$("app").hidden && Date.now() - last > IDLE_LOCK_MS) { saved.clear(); location.reload(); } };
+  setInterval(check, 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+}
 let bundle = null;
 
 async function decryptData(pw) {
@@ -160,11 +171,12 @@ function boot() {
   $("lock-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const pw = $("pw").value.trim();
-    if (pw) tryUnlock(pw, $("pw-remember").checked); else $("lock-msg").textContent = "Type the password first.";
+    if (pw) tryUnlock(pw, false); else $("lock-msg").textContent = "Type the password first.";
   });
   $("lock-btn").addEventListener("click", () => { saved.clear(); location.reload(); });
   const pw = saved.get();
-  if (pw) { $("pw-remember").checked = saved.kept(); tryUnlock(pw, saved.kept()); }
+  if (pw) tryUnlock(pw, false);                     // same tab only (e.g. a page reload)
+  setupAutoLock();
 }
 
 // ---------------- start (after the data is unlocked)
