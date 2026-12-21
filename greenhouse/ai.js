@@ -172,9 +172,13 @@ window.GreenhouseAI = (() => {
   }
 
   /* Runs one AG-UI request; calls on(event) for every event; resolves with {text, state}. */
-  async function runAgents(messages, key, on) {
+  async function runAgents(messages, key, on, token = "") {
+    // Proof that this device may use the team: the shared key (Season dashboard) or the Live sign-in (viewers list).
+    const props = {};
+    if (key) props.gemini_key = key;
+    if (token) props.live_token = token;
     const body = { threadId: "dashboard", runId: `run-${Date.now()}`, state: {}, tools: [], context: [],
-      forwardedProps: key ? { gemini_key: key } : {}, messages };
+      forwardedProps: props, messages };
     const r = await fetch(`${agentsUrl()}/agui`, { method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body) });
     if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
@@ -201,7 +205,7 @@ window.GreenhouseAI = (() => {
   }
 
   /* answer(q) -> instant answer text; context(q) -> facts for the AI; dataNote -> one sentence about the data */
-  function setup({ answer, context, dataNote, sharedFrom, linkFile }) {
+  function setup({ answer, context, dataNote, sharedFrom, linkFile, authToken }) {
     const chat = [];
     const key = storedKey();
     if (key) { $("key").value = key; try { $("remember").checked = !!localStorage.getItem("ghKey"); } catch { /* blocked */ } }
@@ -230,7 +234,7 @@ window.GreenhouseAI = (() => {
     $("forget").addEventListener("click", () => { $("key").value = ""; save(); $("check-msg").textContent = "Key removed from this device."; });
 
     // AI agents on the laptop: switched on automatically when they answer (unless the grower switched them off).
-    let agentsOn = false, agentCount = 0;
+    let agentsOn = false, agentCount = 0, waking = null, connect = () => {};
     const hasAgentsUi = !!$("use-agents");
     const showStatus = () => {
       const k = $("key").value.trim();
@@ -242,8 +246,8 @@ window.GreenhouseAI = (() => {
     const keyReady = !sharedFrom ? Promise.resolve() :    // Live page: pick up the key the research laptop shared
       sharedFromSeason(sharedFrom).then((k) => {
         if (k === null) {
-          if (!$("key").value.trim()) $("check-msg").textContent = "To turn AI on here with nothing to paste: open the Season " +
-            "dashboard in this tab first and enter its password, then come back to this page.";
+          if (!$("key").value.trim()) $("check-msg").textContent = "The AI agent team works here after you sign in. For Gemini " +
+            "wording as well, open the Season dashboard in this tab first and enter its password.";
           return;
         }
         $("key").value = storedKey() || k; models = null;
@@ -271,7 +275,7 @@ window.GreenhouseAI = (() => {
          answers only devices that unlocked the dashboard (they forward the shared AI key). */
       const viaLink = async () => {
         await keyReady;
-        if (!linkFile || !($("key").value.trim() || storedKey())) return;
+        if (agentsOn || !linkFile || !($("key").value.trim() || storedKey() || (authToken && authToken()))) return;
         try {
           const d = await (await fetch(linkFile, { cache: "no-cache" })).json();
           if (!/^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|onrender\.com)$/.test((d && d.url) || "")) return;
@@ -279,7 +283,9 @@ window.GreenhouseAI = (() => {
           $("agents-url").value = d.url;
           // The free cloud server sleeps when unused: the first visit wakes it (up to about a minute).
           if (cloud) $("agents-msg").textContent = "Waking up the AI agent team in the cloud (up to one minute)…";
-          const h = await agentsHealth(cloud ? 90000 : 8000);
+          if (waking) return;                                        // already connecting
+          waking = agentsHealth(cloud ? 90000 : 8000);
+          const h = await waking.finally(() => { waking = null; });
           agentsOn = true; agentCount = (h.agents || []).length; $("use-agents").checked = true;
           $("agents-msg").textContent = cloud ? `Connected: ${agentCount} agents on the AI-CEA cloud server.`
             : `Connected through the secure link: ${agentCount} agents on the research laptop.`;
@@ -287,6 +293,7 @@ window.GreenhouseAI = (() => {
         } catch { if (!agentsOn) $("agents-url").value = (saved && saved.url) || "http://127.0.0.1:8765"; }
       };
       if (!(saved && saved.manual && !saved.on)) {                  // auto: use the team whenever it is reachable
+        connect = viaLink;                                           // Live page: again after signing in
         if (mobile) viaLink();
         else agentsHealth(2500).then((h) => {
           agentsOn = true; agentCount = (h.agents || []).length; $("use-agents").checked = true;
@@ -372,7 +379,7 @@ window.GreenhouseAI = (() => {
           if (ev.type === "STEP_FINISHED" && /choose agents/.test(ev.stepName)) foot.textContent = "The chosen agents are answering…";
           if (ev.type === "SUBAGENT_STARTED" && /^Major/.test(ev.name)) foot.textContent = "🛡 Major agent is checking the answer…";
           if (ev.type === "TEXT_MESSAGE_CONTENT") ans.textContent = text;
-        });
+        }, authToken ? authToken() : "");
         const st = r.state || {};
         if (st.contributions) renderTeamAnswer(div, r.text, st, steps);
         else foot.textContent = "Answer from the AI agents";
@@ -463,6 +470,12 @@ window.GreenhouseAI = (() => {
       const spoken = !!opts.spoken;                    // a spoken question gets a spoken answer
       const ub = bubble("user", (spoken ? "🎤 " : "") + q); $("clear").hidden = false;
       const quick = answer(q), k = $("key").value.trim() || storedKey();
+      if (!agentsOn && waking) {                       // the cloud team is waking up: wait for it, do not skip it
+        const w = bubble("bot", "⏳ Waking up the AI agent team in the cloud (up to one minute)…");
+        try { await waking; } catch { /* not reachable: quick answer below */ }
+        await new Promise((r) => setTimeout(r, 0));    // let the connection finish
+        w.remove();
+      }
       if (agentsOn && await askAgents(q, k, spoken)) return;
       const agentsNote = agentsOn ? "The AI agents on the laptop were not reachable, so: " : "";
       const about = aboutAnswer(q);
@@ -497,7 +510,7 @@ window.GreenhouseAI = (() => {
         b.onclick = () => ask(q); $("examples").appendChild(b);
       });
     }
-    return { ask, setExamples };
+    return { ask, setExamples, connect: () => connect() };
   }
 
   return { setup, applyShared, SHARED_MSG };

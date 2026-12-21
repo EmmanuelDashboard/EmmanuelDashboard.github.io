@@ -144,6 +144,7 @@ async function openView() {
   const ok = await authed("/rest/v1/rpc/is_viewer", { method: "POST", body: {} });
   if (ok !== true) { const e = new Error("not on the viewers list"); e.notViewer = true; throw e; }
   show("view");
+  if (S.ai && S.ai.connect) S.ai.connect();         // signed in: connect to the AI agent team (cloud)
   $("sim-note").hidden = !SIMULATION;
   await refresh();
   clearInterval(S.timer);
@@ -799,6 +800,7 @@ function boot() {
   $("topic").addEventListener("change", renderFacts);
   if (window.GreenhouseAI) {
     S.ai = GreenhouseAI.setup({ answer: liveAnswer, context: liveContext, sharedFrom: "../data/bundle.bin", linkFile: "../agents.json",
+      authToken: () => (S.sess ? S.sess.access : ""),
       dataNote: SIMULATION ? "The sensor readings come from the CEA digital twin, replayed in real time." : "The readings come from live sensors." });
     renderExamples();
   }
