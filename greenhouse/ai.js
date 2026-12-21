@@ -134,6 +134,8 @@ window.GreenhouseAI = (() => {
      Returns the shared key ("" when none is shared or this device uses its own key). */
   function applyShared(ai, keep) {
     const k = (ai && ai.gemini_key) || "";
+    // Proof of access for the cloud agent team, kept for this tab even when the device words answers with its own key.
+    try { if (k) sessionStorage.setItem("ghAccess", k); else sessionStorage.removeItem("ghAccess"); } catch { /* blocked */ }
     try {
       const own = localStorage.getItem("ghKey") || sessionStorage.getItem("ghKey") || "";
       const prev = localStorage.getItem("ghKeyShared") || sessionStorage.getItem("ghKeyShared") || "";
@@ -175,13 +177,18 @@ window.GreenhouseAI = (() => {
   async function runAgents(messages, key, on, token = "") {
     // Proof that this device may use the team: the shared key (Season dashboard) or the Live sign-in (viewers list).
     const props = {};
-    if (key) props.gemini_key = key;
+    if (key) props.gemini_key = key;                   // words the answer (the device's own key or the shared one)
     if (token) props.live_token = token;
+    try { const a = sessionStorage.getItem("ghAccess"); if (a) props.access_key = a; } catch { /* blocked */ }
     const body = { threadId: "dashboard", runId: `run-${Date.now()}`, state: {}, tools: [], context: [],
       forwardedProps: props, messages };
     const r = await fetch(`${agentsUrl()}/agui`, { method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body) });
-    if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok || !r.body) {
+      let why = `HTTP ${r.status}`;
+      try { const j = await r.json(); if (j && j.error) why = j.error; } catch { /* not JSON */ }
+      throw new Error(why);
+    }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "", text = "", state = null;
     for (;;) {
@@ -234,7 +241,7 @@ window.GreenhouseAI = (() => {
     $("forget").addEventListener("click", () => { $("key").value = ""; save(); $("check-msg").textContent = "Key removed from this device."; });
 
     // AI agents on the laptop: switched on automatically when they answer (unless the grower switched them off).
-    let agentsOn = false, agentCount = 0, waking = null, connect = () => {};
+    let agentsOn = false, agentCount = 0, waking = null, connect = () => {}, lastAgentError = "";
     const hasAgentsUi = !!$("use-agents");
     const showStatus = () => {
       const k = $("key").value.trim();
@@ -388,6 +395,7 @@ window.GreenhouseAI = (() => {
         return true;
       } catch (e) {
         div.remove();
+        lastAgentError = (e && e.message) || "no answer";
         return false;
       }
     }
@@ -477,7 +485,7 @@ window.GreenhouseAI = (() => {
         w.remove();
       }
       if (agentsOn && await askAgents(q, k, spoken)) return;
-      const agentsNote = agentsOn ? "The AI agents on the laptop were not reachable, so: " : "";
+      const agentsNote = agentsOn ? `The AI agent team could not answer (${lastAgentError}), so: ` : "";
       const about = aboutAnswer(q);
       if (about) {                                     // a question about the platform itself
         bubble("bot", about, agentsNote + "About AI-CEA");
